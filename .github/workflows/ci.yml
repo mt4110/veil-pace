@@ -29,7 +29,7 @@ jobs:
           test -x .githooks/pre-commit
           ! find . -maxdepth 5 -name '*.py' | grep -q .
           test "$(find . -maxdepth 4 -name 'Cargo.lock' | wc -l | tr -d ' ')" = "1"
-          ! grep -rn 'continue-on-error: true' .github/workflows/
+          ! grep -rnE '^[[:space:]]*(-[[:space:]]*)?continue-on-error:[[:space:]]*true([[:space:]]|$)' .github/workflows/
 
   quality:
     name: Format, Clippy & Rustdoc
