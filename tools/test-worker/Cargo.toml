@@ -1,0 +1,23 @@
+[package]
+name = "test-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+pace-core = { path = "../../crates/pace-core" }
+pace-worker = { path = "../../crates/pace-worker" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+veil-pace = { path = "../../crates/veil-pace" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+rustix.workspace = true

@@ -1,0 +1,31 @@
+name: Bug Report (Synthetic Only)
+description: Report a bug using synthetic scenario examples and reason codes only.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        実環境のログ、資格情報、ホストの秘密、未公開の脆弱性詳細を貼り付けないでください。
+        合成シナリオと固定の理由コード・終了値だけを記入してください。
+  - type: input
+    id: version
+    attributes:
+      label: Version & Environment
+      description: "`veil-pace --version`, Linux kernel version, and architecture (`x86_64` / `aarch64`)"
+    validations:
+      required: true
+  - type: input
+    id: reason_code
+    attributes:
+      label: Exit Code & Reason Code
+      description: e.g. exit 6 / `invalid_evidence`
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Synthetic Reproduction
+      description: Steps using `examples/*.toml` or a minimal synthetic scenario.
+    validations:
+      required: true

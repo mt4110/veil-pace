@@ -1,0 +1,17 @@
+# Build & Cargo artifacts
+/target/
+**/*.rs.bk
+
+# Local runtime & verification outputs
+/out/
+/tmp/
+*.log
+*.jsonl.tmp
+.osv-cache/
+.tools-cache/
+
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/
+*.swp

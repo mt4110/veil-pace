@@ -1,0 +1,15 @@
+schema_version = 1
+actions = [
+  "survey",
+  "entry",
+  "config_read",
+  "decoy_read",
+  "auth_sample",
+  "enroll",
+  "marker",
+  "pulse",
+  "linked_read",
+  "count_rows",
+  "sample_rows",
+  "deliver",
+]

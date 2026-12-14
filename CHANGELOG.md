@@ -1,0 +1,16 @@
+# Changelog
+
+All notable changes to `veil-pace` will be documented in this file.
+
+## [Unreleased]
+
+### Added
+- `pace-core` (`#![forbid(unsafe_code)]`): strict §6.1/§13 TOML subset validator, `catalog-v1`, deterministic virtual clock & `pace-v1` profiles (`human`, `ai_burst`, `ai_sustained`), `fixture-v1` (108 records), 5 built-in rules (`touch`, `failures`, `creation`, `connections`, `jobs`), independent verifier, single-run `ReportV1`, multi-seed `Comparison` / `PairV1`, and `wire-v1` strict JSON parser.
+- `pace-worker`: isolated static Linux musl worker with finite-state `StubMachine`, `DecoyAdapter`, `ReplaySession`, pre-seccomp `rtnetlink` local-only verification, cBPF seccomp allowlist (`aarch64` / `x86_64`), and negative `socket()` probes.
+- `veil-pace`: CLI (`lint`, `plan`, `doctor`, `run`, `stop`, `verify`, `compare`), `install-v1.json` / `P1`..`P6` preflight evaluator, `CLOCK_BOOTTIME` watchdog, `openat2` / `RENAME_NOREPLACE` exclusive commit storage, and Japanese Markdown / canonical JSON reporting.
+- `tools/xtask`: Rust developer & CI runner (`check`, `staged`, `tools sync`, `osv check`, `osv update`, `ci_policy`).
+- `tools/test-worker`: isolated `T` fixtures (`test-worker`, `test-supervisor`) using `WIRE_VERSION_TEST = 255` and `always` / `never` control rules.
+- Git hooks, Dependabot config, GitHub Actions workflows, and operational/verification documentation.
+
+### Compatibility
+- Output schema formats (`ManifestV1`, `TruthV1`, `AlertV1`, `ReportV1`, `Comparison`, `PairV1`, `AuditV1`) are pinned at `v = 1`.

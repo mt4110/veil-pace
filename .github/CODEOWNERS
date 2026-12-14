@@ -1,0 +1,9 @@
+# Maintainer approval required for supply-chain, CI, hooks, tooling, and core crates.
+/.github/ @mt4110
+/.githooks/ @mt4110
+/tools/ @mt4110
+/Cargo.toml @mt4110
+/Cargo.lock @mt4110
+/osv-scanner.toml @mt4110
+/deny.toml @mt4110
+/crates/ @mt4110

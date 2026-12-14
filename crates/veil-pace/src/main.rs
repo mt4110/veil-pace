@@ -1,0 +1,1073 @@
+//! `veil-pace` CLI entrypoint.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use pace_core::clock::build_run_plan;
+use pace_core::rules::has_applicable_fg_rule;
+use pace_core::schema::{Profile, scenario_fg_count, scenario_stages};
+use serde::Serialize;
+
+use veil_pace::input::{read_bounded_input, validate_input_bytes};
+use veil_pace::storage::is_valid_run_name;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "veil-pace",
+    version,
+    about = "Isolated synthetic pace comparison lab",
+    disable_help_subcommand = false
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum OutputFormat {
+    Text,
+    Json,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum ProfileArg {
+    Human,
+    AiBurst,
+    AiSustained,
+}
+
+impl From<ProfileArg> for Profile {
+    fn from(value: ProfileArg) -> Self {
+        match value {
+            ProfileArg::Human => Self::Human,
+            ProfileArg::AiBurst => Self::AiBurst,
+            ProfileArg::AiSustained => Self::AiSustained,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Validate scenario, lab, and sensor inputs without execution.
+    Lint {
+        /// Scenario TOML path.
+        scenario: PathBuf,
+        /// Optional lab TOML path.
+        #[arg(long)]
+        lab: Option<PathBuf>,
+        /// Optional sensors TOML path.
+        #[arg(long)]
+        sensors: Option<PathBuf>,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
+    /// Compute deterministic virtual schedule and plan hash without launching a container.
+    Plan {
+        /// Scenario TOML path.
+        scenario: PathBuf,
+        /// Pace profile (`human`, `ai_burst`, `ai_sustained`).
+        #[arg(long, value_enum)]
+        profile: ProfileArg,
+        /// Deterministic jitter seed.
+        #[arg(long, default_value_t = 7)]
+        seed: u32,
+        /// Optional lab TOML path.
+        #[arg(long)]
+        lab: Option<PathBuf>,
+        /// Optional sensors TOML path.
+        #[arg(long)]
+        sensors: Option<PathBuf>,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
+    /// Verify isolation preflight checks P1..P6 with built-in boundary scenario.
+    Doctor {
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
+    /// Execute one isolated synthetic replay run and write verified evidence.
+    Run {
+        /// Scenario TOML path (relative to `input_root`).
+        scenario: PathBuf,
+        /// Pace profile (`human`, `ai_burst`, `ai_sustained`).
+        #[arg(long, value_enum)]
+        profile: ProfileArg,
+        /// Deterministic jitter seed.
+        #[arg(long, default_value_t = 7)]
+        seed: u32,
+        /// New output run directory name (`^[a-z][a-z0-9-]{0,31}$`).
+        #[arg(long)]
+        out: String,
+        /// Optional lab TOML path (relative to `input_root`).
+        #[arg(long)]
+        lab: Option<PathBuf>,
+        /// Optional sensors TOML path (relative to `input_root`).
+        #[arg(long)]
+        sensors: Option<PathBuf>,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
+    /// Request graceful/forced stop of an active run.
+    Stop {
+        /// Output run directory name (`^[a-z][a-z0-9-]{0,31}$`).
+        #[arg(long)]
+        out: String,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
+    /// Verify integrity, independent rule matching, and report reproducibility of a completed run.
+    Verify {
+        /// Output run directory name (`^[a-z][a-z0-9-]{0,31}$`).
+        #[arg(long)]
+        out: String,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
+    /// Compare 1..=64 base vs candidate verified runs matched by seed.
+    Compare {
+        /// Base run directory name(s).
+        #[arg(long = "base", required = true)]
+        base: Vec<String>,
+        /// Candidate run directory name(s).
+        #[arg(long = "candidate", required = true)]
+        candidate: Vec<String>,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
+}
+
+#[derive(Debug, Serialize)]
+struct JsonOk<T: Serialize> {
+    v: u16,
+    command: &'static str,
+    ok: bool,
+    data: T,
+}
+
+#[derive(Debug, Serialize)]
+struct LintData {
+    stages: Vec<&'static str>,
+    fg: u32,
+    input_sha256: String,
+}
+
+#[derive(Debug, Serialize)]
+struct PlanData {
+    fg: u32,
+    bg: u32,
+    last_fg_ms: u64,
+    plan_sha256: String,
+}
+
+#[derive(Debug, Serialize)]
+struct DoctorData {
+    checks: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+struct StopData {
+    state: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct VerifyData {
+    version: u16,
+    fg: u32,
+    bg: u32,
+    alerts: u32,
+}
+
+#[derive(Debug, Serialize)]
+struct JsonDiag {
+    v: u16,
+    code: i32,
+    reason: &'static str,
+    check: Option<&'static str>,
+    line: Option<usize>,
+    column: Option<usize>,
+    stream: Option<&'static str>,
+    index: Option<u32>,
+    field: Option<&'static str>,
+}
+
+#[derive(Default)]
+struct DiagDetails {
+    check: Option<&'static str>,
+    line: Option<usize>,
+    column: Option<usize>,
+    stream: Option<&'static str>,
+    index: Option<u32>,
+    field: Option<&'static str>,
+}
+
+fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(e) => {
+            if matches!(
+                e.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) {
+                let _ = e.print();
+                return ExitCode::SUCCESS;
+            }
+            eprintln!("invalid_arguments");
+            return ExitCode::from(2);
+        }
+    };
+
+    match cli.command {
+        Command::Lint {
+            scenario,
+            lab,
+            sensors,
+            format,
+        } => handle_lint(&scenario, lab.as_deref(), sensors.as_deref(), format),
+        Command::Plan {
+            scenario,
+            profile,
+            seed,
+            lab,
+            sensors,
+            format,
+        } => handle_plan(
+            &scenario,
+            Profile::from(profile),
+            seed,
+            lab.as_deref(),
+            sensors.as_deref(),
+            format,
+        ),
+        Command::Doctor { format } => handle_doctor(format),
+        Command::Run {
+            scenario,
+            profile,
+            seed,
+            out,
+            lab,
+            sensors,
+            format,
+        } => handle_run(
+            &scenario,
+            Profile::from(profile),
+            seed,
+            &out,
+            lab.as_deref(),
+            sensors.as_deref(),
+            format,
+        ),
+        Command::Stop { out, format } => handle_stop(&out, format),
+        Command::Verify { out, format } => handle_verify(&out, format),
+        Command::Compare {
+            base,
+            candidate,
+            format,
+        } => handle_compare(&base, &candidate, format),
+    }
+}
+
+fn handle_lint(
+    scenario: &std::path::Path,
+    lab: Option<&std::path::Path>,
+    sensors: Option<&std::path::Path>,
+    format: OutputFormat,
+) -> ExitCode {
+    let s_bytes = match read_bounded_input(scenario) {
+        Ok(b) => b,
+        Err(err) => {
+            return emit_error(
+                format,
+                err.exit_code,
+                err.reason,
+                DiagDetails {
+                    line: err.line,
+                    column: err.column,
+                    ..Default::default()
+                },
+            );
+        }
+    };
+    let l_bytes = match lab.map(read_bounded_input).transpose() {
+        Ok(b) => b,
+        Err(err) => {
+            return emit_error(
+                format,
+                err.exit_code,
+                err.reason,
+                DiagDetails {
+                    line: err.line,
+                    column: err.column,
+                    ..Default::default()
+                },
+            );
+        }
+    };
+    let se_bytes = match sensors.map(read_bounded_input).transpose() {
+        Ok(b) => b,
+        Err(err) => {
+            return emit_error(
+                format,
+                err.exit_code,
+                err.reason,
+                DiagDetails {
+                    line: err.line,
+                    column: err.column,
+                    ..Default::default()
+                },
+            );
+        }
+    };
+    let normalized = match validate_input_bytes(&s_bytes, l_bytes.as_deref(), se_bytes.as_deref()) {
+        Ok(n) => n,
+        Err(err) => {
+            return emit_error(
+                format,
+                err.exit_code,
+                err.reason,
+                DiagDetails {
+                    line: err.line,
+                    column: err.column,
+                    ..Default::default()
+                },
+            );
+        }
+    };
+    let stages: Vec<&'static str> = scenario_stages(&normalized.scenario)
+        .into_iter()
+        .map(|s| s.as_str())
+        .collect();
+    let fg = scenario_fg_count(&normalized.scenario);
+    let input_sha256 = match normalized.input_sha256() {
+        Ok(h) => h,
+        Err(err) => return emit_error(format, 5, err.reason, DiagDetails::default()),
+    };
+    match format {
+        OutputFormat::Text => {
+            println!(
+                "stages={} fg={} input_sha256={}",
+                stages.join(","),
+                fg,
+                input_sha256
+            );
+        }
+        OutputFormat::Json => {
+            let payload = JsonOk {
+                v: 1,
+                command: "lint",
+                ok: true,
+                data: LintData {
+                    stages,
+                    fg,
+                    input_sha256,
+                },
+            };
+            if let Ok(s) = serde_json::to_string(&payload) {
+                println!("{s}");
+            } else {
+                return emit_error(format, 5, "json_encode_failed", DiagDetails::default());
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn handle_plan(
+    scenario: &std::path::Path,
+    profile: Profile,
+    seed: u32,
+    lab: Option<&std::path::Path>,
+    sensors: Option<&std::path::Path>,
+    format: OutputFormat,
+) -> ExitCode {
+    let s_bytes = match read_bounded_input(scenario) {
+        Ok(b) => b,
+        Err(err) => {
+            return emit_error(
+                format,
+                err.exit_code,
+                err.reason,
+                DiagDetails {
+                    line: err.line,
+                    column: err.column,
+                    ..Default::default()
+                },
+            );
+        }
+    };
+    let l_bytes = match lab.map(read_bounded_input).transpose() {
+        Ok(b) => b,
+        Err(err) => {
+            return emit_error(
+                format,
+                err.exit_code,
+                err.reason,
+                DiagDetails {
+                    line: err.line,
+                    column: err.column,
+                    ..Default::default()
+                },
+            );
+        }
+    };
+    let se_bytes = match sensors.map(read_bounded_input).transpose() {
+        Ok(b) => b,
+        Err(err) => {
+            return emit_error(
+                format,
+                err.exit_code,
+                err.reason,
+                DiagDetails {
+                    line: err.line,
+                    column: err.column,
+                    ..Default::default()
+                },
+            );
+        }
+    };
+    let normalized = match validate_input_bytes(&s_bytes, l_bytes.as_deref(), se_bytes.as_deref()) {
+        Ok(n) => n,
+        Err(err) => {
+            return emit_error(
+                format,
+                err.exit_code,
+                err.reason,
+                DiagDetails {
+                    line: err.line,
+                    column: err.column,
+                    ..Default::default()
+                },
+            );
+        }
+    };
+    let plan = match build_run_plan(&normalized.scenario, &normalized.lab, profile, seed) {
+        Ok(p) => p,
+        Err(err) => return emit_error(format, 2, err.reason, DiagDetails::default()),
+    };
+    if !has_applicable_fg_rule(&normalized.scenario, &normalized.sensors) {
+        eprintln!("no_applicable_rules");
+    }
+    let fg = plan.fg.len() as u32;
+    let bg = plan.bg.len() as u32;
+    match format {
+        OutputFormat::Text => {
+            println!(
+                "fg={} bg={} last_fg_ms={} plan_sha256={}",
+                fg, bg, plan.last_fg_ms, plan.plan_sha256
+            );
+        }
+        OutputFormat::Json => {
+            let payload = JsonOk {
+                v: 1,
+                command: "plan",
+                ok: true,
+                data: PlanData {
+                    fg,
+                    bg,
+                    last_fg_ms: plan.last_fg_ms,
+                    plan_sha256: plan.plan_sha256,
+                },
+            };
+            if let Ok(s) = serde_json::to_string(&payload) {
+                println!("{s}");
+            } else {
+                return emit_error(format, 5, "json_encode_failed", DiagDetails::default());
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+#[cfg(not(target_os = "linux"))]
+fn handle_doctor(format: OutputFormat) -> ExitCode {
+    let _ = DoctorData { checks: vec![] };
+    emit_error(
+        format,
+        3,
+        "unsupported_os",
+        DiagDetails {
+            check: Some("P1"),
+            ..Default::default()
+        },
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn handle_doctor(format: OutputFormat) -> ExitCode {
+    use pace_core::schema::{LabV1, NormalizedInput, SensorsV1, parse_scenario_toml};
+    use veil_pace::guard::linux_os::load_install_record;
+    use veil_pace::supervisor::linux_runner::execute_isolated;
+
+    let (install, _) = match load_install_record() {
+        Ok(v) => v,
+        Err(e) => {
+            return emit_error(
+                format,
+                e.exit_code,
+                e.reason,
+                DiagDetails {
+                    check: e.check,
+                    ..Default::default()
+                },
+            );
+        }
+    };
+    let Ok(scenario) = parse_scenario_toml(include_bytes!("../../../examples/boundary.toml"))
+    else {
+        return emit_error(
+            format,
+            5,
+            "builtin_scenario_invalid",
+            DiagDetails::default(),
+        );
+    };
+    let input = NormalizedInput {
+        lab: LabV1::default(),
+        scenario,
+        sensors: SensorsV1::default(),
+    };
+    match execute_isolated(&install, &input, Profile::Human, 7, true, None) {
+        Ok(_) => {
+            let checks = vec!["P1", "P2", "P3", "P4", "P5", "P6"];
+            match format {
+                OutputFormat::Text => println!("checks={}", checks.join(",")),
+                OutputFormat::Json => {
+                    let payload = JsonOk {
+                        v: 1,
+                        command: "doctor",
+                        ok: true,
+                        data: DoctorData { checks },
+                    };
+                    if let Ok(s) = serde_json::to_string(&payload) {
+                        println!("{s}");
+                    } else {
+                        return emit_error(format, 5, "json_encode_failed", DiagDetails::default());
+                    }
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => emit_error(
+            format,
+            e.exit_code,
+            e.reason,
+            DiagDetails {
+                check: e.check,
+                ..Default::default()
+            },
+        ),
+    }
+}
+
+fn handle_run(
+    scenario: &std::path::Path,
+    profile: Profile,
+    seed: u32,
+    out: &str,
+    lab: Option<&std::path::Path>,
+    sensors: Option<&std::path::Path>,
+    format: OutputFormat,
+) -> ExitCode {
+    if !is_valid_run_name(out) {
+        return emit_error(format, 2, "invalid_out_name", DiagDetails::default());
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (scenario, profile, seed, lab, sensors);
+        emit_error(
+            format,
+            3,
+            "unsupported_os",
+            DiagDetails {
+                check: Some("P1"),
+                ..Default::default()
+            },
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use pace_core::evidence::{BuildInfoV1, TimingInfoV1};
+        use std::path::Path;
+        use veil_pace::guard::linux_os::load_install_record;
+        use veil_pace::input::resolve_relative_input_path;
+        use veil_pace::storage::{
+            StorageBackend, linux_storage::LinuxStorage, prepare_artifacts_for_commit,
+            write_partial_marker,
+        };
+        use veil_pace::supervisor::linux_runner::execute_isolated;
+
+        let (install, _) = match load_install_record() {
+            Ok(v) => v,
+            Err(e) => {
+                return emit_error(
+                    format,
+                    e.exit_code,
+                    e.reason,
+                    DiagDetails {
+                        check: e.check,
+                        ..Default::default()
+                    },
+                );
+            }
+        };
+        let in_root = Path::new(&install.input_root);
+        let s_path = match resolve_relative_input_path(in_root, scenario) {
+            Ok(p) => p,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        let l_path = match lab
+            .map(|p| resolve_relative_input_path(in_root, p))
+            .transpose()
+        {
+            Ok(p) => p,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        let se_path = match sensors
+            .map(|p| resolve_relative_input_path(in_root, p))
+            .transpose()
+        {
+            Ok(p) => p,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        let s_bytes = match read_bounded_input(&s_path) {
+            Ok(b) => b,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        let l_bytes = match l_path.as_deref().map(read_bounded_input).transpose() {
+            Ok(b) => b,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        let se_bytes = match se_path.as_deref().map(read_bounded_input).transpose() {
+            Ok(b) => b,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        let normalized =
+            match validate_input_bytes(&s_bytes, l_bytes.as_deref(), se_bytes.as_deref()) {
+                Ok(n) => n,
+                Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+            };
+
+        let mut storage = match LinuxStorage::open_root(Path::new(&install.output_root)) {
+            Ok(s) => s,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        let _run_lock = match storage.try_lock_root_file(".run.lock") {
+            Ok(l) => l,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        let active_name = format!(".{out}.active.lock");
+        let _active_lock = match storage.try_lock_root_file(&active_name) {
+            Ok(l) => l,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        if let Err(e) = storage
+            .create_run_dir(out)
+            .and_then(|()| storage.fsync_parent_root())
+        {
+            return emit_error(format, e.exit_code, e.reason, DiagDetails::default());
+        }
+
+        let started_utc = utc_now_iso8601();
+        let out_dir_path = Path::new(&install.output_root).join(out);
+        let run_out = match execute_isolated(
+            &install,
+            &normalized,
+            profile,
+            seed,
+            false,
+            Some(&out_dir_path),
+        ) {
+            Ok(Some(res)) => res,
+            Ok(None) => return emit_error(format, 5, "missing_run_output", DiagDetails::default()),
+            Err(e) => {
+                let _ = write_partial_marker(&mut storage, out, e.reason, 0, 0);
+                return emit_error(
+                    format,
+                    e.exit_code,
+                    e.reason,
+                    DiagDetails {
+                        check: e.check,
+                        ..Default::default()
+                    },
+                );
+            }
+        };
+        let ended_utc = utc_now_iso8601();
+        let arch = if cfg!(target_arch = "aarch64") {
+            "aarch64"
+        } else {
+            "x86_64"
+        };
+        let artifacts = match prepare_artifacts_for_commit(
+            &normalized,
+            profile,
+            seed,
+            &run_out.truth,
+            &run_out.alerts,
+            &run_out.order_entries,
+            run_out.audit,
+            BuildInfoV1 {
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                arch: arch.to_string(),
+                cli_sha256: install.cli_sha256.clone(),
+                worker_sha256: install.worker_sha256.clone(),
+                launcher_sha256: install.launcher_sha256.clone(),
+                lock_sha256: install.lock_sha256.clone(),
+            },
+            run_out.checks,
+            TimingInfoV1 {
+                started_utc,
+                ended_utc,
+                elapsed_ms: run_out.elapsed_ms,
+            },
+        ) {
+            Ok(a) => a,
+            Err(e) => {
+                let _ = write_partial_marker(
+                    &mut storage,
+                    out,
+                    e.reason,
+                    run_out.truth.len() as u32,
+                    run_out.alerts.len() as u32,
+                );
+                return emit_error(format, e.exit_code, e.reason, DiagDetails::default());
+            }
+        };
+
+        let _commit_lock = match storage.lock_commit() {
+            Ok(l) => l,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        if let Err(e) = commit_already_created_dir(&mut storage, out, &artifacts) {
+            return emit_error(format, e.exit_code, e.reason, DiagDetails::default());
+        }
+
+        match format {
+            OutputFormat::Text => {
+                print!("{}", String::from_utf8_lossy(&artifacts.report_md));
+            }
+            OutputFormat::Json => {
+                print!("{}", String::from_utf8_lossy(&artifacts.report_json));
+            }
+        }
+        ExitCode::SUCCESS
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn commit_already_created_dir<S: veil_pace::storage::StorageBackend>(
+    storage: &mut S,
+    dir: &str,
+    artifacts: &veil_pace::storage::PreparedArtifacts,
+) -> Result<(), veil_pace::storage::StorageError> {
+    if storage.has_stop_file(dir)? {
+        return Err(veil_pace::storage::StorageError::new("cancelled", 130));
+    }
+    storage.write_and_sync_file(dir, "truth.jsonl", &artifacts.truth_jsonl)?;
+    storage.write_and_sync_file(dir, "alerts.jsonl", &artifacts.alerts_jsonl)?;
+    storage.write_and_sync_file(dir, "report.json", &artifacts.report_json)?;
+    storage.write_and_sync_file(dir, "report.md", &artifacts.report_md)?;
+    storage.write_and_sync_file(dir, "manifest.json", &artifacts.manifest_json)?;
+    storage.write_and_sync_file(dir, "COMPLETE.pending", &artifacts.complete_marker)?;
+    storage.fsync_run_dir(dir)?;
+    if storage.has_stop_file(dir)? {
+        return Err(veil_pace::storage::StorageError::new("cancelled", 130));
+    }
+    storage.rename_noreplace_complete(dir)?;
+    storage.fsync_run_dir_post_commit(dir)?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn utc_now_iso8601() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0_i64, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3_600;
+    let min = (rem % 3_600) / 60;
+    let sec = rem % 60;
+
+    // Howard Hinnant's civil-from-days algorithm (Gregorian UTC).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+fn handle_stop(out: &str, format: OutputFormat) -> ExitCode {
+    if !is_valid_run_name(out) {
+        return emit_error(format, 2, "invalid_out_name", DiagDetails::default());
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = StopData { state: "requested" };
+        emit_error(
+            format,
+            3,
+            "unsupported_os",
+            DiagDetails {
+                check: Some("P1"),
+                ..Default::default()
+            },
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::path::Path;
+        use veil_pace::guard::linux_os::load_install_record;
+        use veil_pace::storage::linux_storage::LinuxStorage;
+
+        let (install, _) = match load_install_record() {
+            Ok(v) => v,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        let storage = match LinuxStorage::open_root(Path::new(&install.output_root)) {
+            Ok(s) => s,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        match storage.request_stop(out) {
+            Ok(state) => {
+                match format {
+                    OutputFormat::Text => println!("state={state}"),
+                    OutputFormat::Json => {
+                        let payload = JsonOk {
+                            v: 1,
+                            command: "stop",
+                            ok: true,
+                            data: StopData { state },
+                        };
+                        if let Ok(s) = serde_json::to_string(&payload) {
+                            println!("{s}");
+                        } else {
+                            return emit_error(
+                                format,
+                                5,
+                                "json_encode_failed",
+                                DiagDetails::default(),
+                            );
+                        }
+                    }
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        }
+    }
+}
+
+fn handle_verify(out: &str, format: OutputFormat) -> ExitCode {
+    if !is_valid_run_name(out) {
+        return emit_error(format, 2, "invalid_out_name", DiagDetails::default());
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = VerifyData {
+            version: 1,
+            fg: 0,
+            bg: 0,
+            alerts: 0,
+        };
+        emit_error(
+            format,
+            3,
+            "unsupported_os",
+            DiagDetails {
+                check: Some("P1"),
+                ..Default::default()
+            },
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::path::Path;
+        use veil_pace::guard::linux_os::load_install_record;
+        use veil_pace::storage::{linux_storage::LinuxStorage, verify_run_from_backend};
+
+        let (install, _) = match load_install_record() {
+            Ok(v) => v,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        let storage = match LinuxStorage::open_root(Path::new(&install.output_root)) {
+            Ok(s) => s,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        match verify_run_from_backend(&storage, out) {
+            Ok(verified) => {
+                let c = verified.manifest.counts;
+                match format {
+                    OutputFormat::Text => {
+                        println!(
+                            "version={} fg={} bg={} alerts={}",
+                            verified.manifest.v, c.fg, c.bg, c.alerts
+                        );
+                    }
+                    OutputFormat::Json => {
+                        let payload = JsonOk {
+                            v: 1,
+                            command: "verify",
+                            ok: true,
+                            data: VerifyData {
+                                version: verified.manifest.v,
+                                fg: c.fg,
+                                bg: c.bg,
+                                alerts: c.alerts,
+                            },
+                        };
+                        if let Ok(s) = serde_json::to_string(&payload) {
+                            println!("{s}");
+                        } else {
+                            return emit_error(
+                                format,
+                                5,
+                                "json_encode_failed",
+                                DiagDetails::default(),
+                            );
+                        }
+                    }
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => emit_error(
+                format,
+                e.exit_code,
+                e.reason,
+                DiagDetails {
+                    stream: e.stream,
+                    index: e.index,
+                    field: e.field,
+                    ..Default::default()
+                },
+            ),
+        }
+    }
+}
+
+fn handle_compare(base: &[String], candidate: &[String], format: OutputFormat) -> ExitCode {
+    if base.is_empty() || base.len() > 64 || base.len() != candidate.len() {
+        return emit_error(
+            format,
+            2,
+            "invalid_compare_pair_count",
+            DiagDetails::default(),
+        );
+    }
+    for name in base.iter().chain(candidate.iter()) {
+        if !is_valid_run_name(name) {
+            return emit_error(format, 2, "invalid_out_name", DiagDetails::default());
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        emit_error(
+            format,
+            3,
+            "unsupported_os",
+            DiagDetails {
+                check: Some("P1"),
+                ..Default::default()
+            },
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use pace_core::schema::canonical_json_line;
+        use std::path::Path;
+        use veil_pace::guard::linux_os::load_install_record;
+        use veil_pace::report::verify_and_compare_from_backend;
+        use veil_pace::storage::linux_storage::LinuxStorage;
+
+        let (install, _) = match load_install_record() {
+            Ok(v) => v,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        let storage = match LinuxStorage::open_root(Path::new(&install.output_root)) {
+            Ok(s) => s,
+            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+        };
+        match verify_and_compare_from_backend(&storage, base, candidate) {
+            Ok((comparison, md)) => {
+                match format {
+                    OutputFormat::Text => print!("{md}"),
+                    OutputFormat::Json => match canonical_json_line(&comparison) {
+                        Ok(s) => print!("{s}"),
+                        Err(_) => {
+                            return emit_error(
+                                format,
+                                5,
+                                "json_encode_failed",
+                                DiagDetails::default(),
+                            );
+                        }
+                    },
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => emit_error(
+                format,
+                e.exit_code,
+                e.reason,
+                DiagDetails {
+                    stream: e.stream,
+                    index: e.index,
+                    field: e.field,
+                    ..Default::default()
+                },
+            ),
+        }
+    }
+}
+
+fn emit_error(
+    format: OutputFormat,
+    code: i32,
+    reason: &'static str,
+    details: DiagDetails,
+) -> ExitCode {
+    match format {
+        OutputFormat::Text => {
+            if let (Some(l), Some(c)) = (details.line, details.column) {
+                eprintln!("{reason} ({l}:{c})");
+            } else {
+                eprintln!("{reason}");
+            }
+        }
+        OutputFormat::Json => {
+            let diag = JsonDiag {
+                v: 1,
+                code,
+                reason,
+                check: details.check,
+                line: details.line,
+                column: details.column,
+                stream: details.stream,
+                index: details.index,
+                field: details.field,
+            };
+            if let Ok(s) = serde_json::to_string(&diag) {
+                eprintln!("{s}");
+            } else {
+                eprintln!("{{\"v\":1,\"code\":{code},\"reason\":\"{reason}\"}}");
+            }
+        }
+    }
+    let exit_u8 = u8::try_from(code).unwrap_or(5);
+    ExitCode::from(exit_u8)
+}

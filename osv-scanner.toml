@@ -1,0 +1,4 @@
+# veil-pace OSV-Scanner configuration
+# Initial policy: 0 active exceptions.
+# Any entry added here MUST match a maintainer-approved entry in docs/osv.md
+# with an explicit UTC effectiveUntil date (max 30 days from approval).

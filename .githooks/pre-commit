@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+# Pinned out-of-tree xtask binary (never builds/runs arbitrary code from working tree).
+XTASK_BIN="${VEIL_PACE_XTASK_BIN:-${HOME}/.local/share/veil-pace/bin/xtask-0.1.0}"
+
+if [ ! -x "${XTASK_BIN}" ]; then
+  echo "pre-commit: pinned xtask binary missing or not executable: ${XTASK_BIN}" >&2
+  echo "See CONTRIBUTING.md for building and installing the reviewed xtask binary." >&2
+  exit 1
+fi
+
+exec "${XTASK_BIN}" staged

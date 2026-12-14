@@ -1,0 +1,25 @@
+schema_version = 1
+delivery_ms = 500
+
+[touch]
+enabled = true
+
+[failures]
+enabled = true
+count = 3
+window_ms = 1000
+
+[creation]
+enabled = true
+count = 2
+window_ms = 1000
+
+[connections]
+enabled = true
+count = 3
+window_ms = 1000
+
+[jobs]
+enabled = true
+count = 2
+window_ms = 1000

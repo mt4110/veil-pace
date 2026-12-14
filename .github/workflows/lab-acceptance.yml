@@ -1,0 +1,36 @@
+name: Isolated Linux Lab Acceptance (L & T)
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: "Full 40-char commit SHA reviewed by maintainer"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  lab-acceptance:
+    name: Isolated Linux L & T Suite
+    if: github.ref == 'refs/heads/main' && vars.ENABLE_ISOLATED_LAB_RUNNER == 'true'
+    runs-on: [self-hosted, linux, isolated-lab]
+    timeout-minutes: 30
+    steps:
+      - name: Validate full 40-char commit SHA input
+        run: |
+          echo "${{ inputs.commit_sha }}" | grep -Eq '^[0-9a-f]{40}$'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.commit_sha }}
+          persist-credentials: false
+      - name: Verify deployed lab binaries and run L & T serially
+        run: |
+          /opt/veil-pace/bin/veil-pace doctor --format json
+          for t in storage boundary reproduce overnight repeated; do
+            "/opt/veil-pace/tests/$t" --test-threads=1
+          done
+          for t in stop guard_loss controls; do
+            "/opt/veil-pace/tests/$t" --test-threads=1
+          done

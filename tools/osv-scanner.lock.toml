@@ -1,0 +1,25 @@
+schema_version = 1
+tool = "osv-scanner"
+version = "2.7.1"
+release_tag = "v2.7.1"
+slsa_verifier_version = "v2.7.0"
+provenance_note = "Verified official upstream SLSA v3 provenance via slsa-verifier v2.7.0 against google/osv-scanner tag v2.7.1 (builder slsa-github-generator v2.1.0, commit 02f96a40691c2d155fdda799af436e111231e365)."
+
+[targets.linux_x86_64]
+asset = "osv-scanner_linux_amd64"
+sha256 = "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
+provenance_asset = "multiple.intoto.jsonl"
+tested = true
+
+[targets.linux_aarch64]
+asset = "osv-scanner_linux_arm64"
+sha256 = "983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81"
+provenance_asset = "multiple.intoto.jsonl"
+tested = false
+
+[targets.darwin_aarch64]
+asset = "osv-scanner_darwin_arm64"
+sha256 = "b22c02877a811c8f78956e8643efa554932b7378f590d13f8e97d4e9448a29f3"
+provenance_asset = "multiple.intoto.jsonl"
+local_homebrew_version = "2.7.1"
+tested = true

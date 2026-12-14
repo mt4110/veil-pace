@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/pace-core",
+  "crates/pace-worker",
+  "crates/veil-pace",
+  "tools/xtask",
+  "tools/test-worker",
+]
+default-members = [
+  "crates/pace-core",
+  "crates/pace-worker",
+  "crates/veil-pace",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+description = "Isolated synthetic-pace detection timing lab for comparing TTD, lead time, and background false alerts"
+repository = "https://github.com/mt4110/veil-pace"
+homepage = "https://github.com/mt4110/veil-pace"
+readme = "README.md"
+keywords = ["security", "detection", "simulation", "linux", "sandbox"]
+categories = ["command-line-utilities", "simulation"]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+
+[workspace.dependencies]
+clap = { version = "4.5", features = ["derive"] }
+libc = "0.2"
+rustix = { version = "1.1", features = ["fs", "process", "net", "event", "time", "thread", "pipe", "system"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tempfile = "3.24"
+toml = "0.8"
