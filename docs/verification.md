@@ -43,7 +43,7 @@
 - `cargo deny --offline check licenses bans sources`: **合格**（`MIT`, `Apache-2.0`, `Unicode-3.0`, crates.io のみ）。
 - `osv-scanner 2.7.1` 実スキャン（crates.io 公式 OSV DB キャッシュ取得済み、2 回スキャン差分照合）: **合格**（`packages=62, all=0, suppressed=0, remaining=0`）。`linux_x86_64`（`osv-scanner_linux_amd64`）および `darwin_aarch64`（`osv-scanner_darwin_arm64`）双方での 62 パッケージ実スキャンを確認。
 - SLSA 来歴検証: `slsa-verifier v2.7.0` により `google/osv-scanner` `v2.7.1` の `linux_amd64`・`linux_arm64`・`darwin_arm64` 各バイナリと `multiple.intoto.jsonl` の SLSA v3 来歴を検証・合格し、[tools/osv-scanner.lock.toml](../tools/osv-scanner.lock.toml) の SHA-256 を確定済み。
-- GitHub Actions 参照 SHA: `actions/checkout`（`v4.2.2` = `11bd71901bbe5b1630ceea73d27597364c9af683`）および `dtolnay/rust-toolchain`（`d915a31d3cb64096b97269d1c7dd6373c82e7d31`）を GitHub API で照合済み。
+- GitHub Actions 参照 SHA: `actions/checkout`（`v7.0.1` = `3d3c42e5aac5ba805825da76410c181273ba90b1`）および `dtolnay/rust-toolchain`（`d915a31d3cb64096b97269d1c7dd6373c82e7d31`）を GitHub API で照合済み。
 
 ## 4. `aarch64` Linux 実機追試（任意）
 

@@ -4,6 +4,8 @@ All notable changes to `veil-pace` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
 ### Added
 - `pace-core` (`#![forbid(unsafe_code)]`): strict §6.1/§13 TOML subset validator, `catalog-v1`, deterministic virtual clock & `pace-v1` profiles (`human`, `ai_burst`, `ai_sustained`), `fixture-v1` (108 records), 5 built-in rules (`touch`, `failures`, `creation`, `connections`, `jobs`), independent verifier, single-run `ReportV1`, multi-seed `Comparison` / `PairV1`, and `wire-v1` strict JSON parser.
 - `pace-worker`: isolated static Linux musl worker with finite-state `StubMachine`, `DecoyAdapter`, `ReplaySession`, pre-seccomp `rtnetlink` local-only verification, cBPF seccomp allowlist (`aarch64` / `x86_64`), and negative `socket()` probes.
@@ -11,6 +13,10 @@ All notable changes to `veil-pace` will be documented in this file.
 - `tools/xtask`: Rust developer & CI runner (`check`, `staged`, `tools sync`, `osv check`, `osv update`, `ci_policy`).
 - `tools/test-worker`: isolated `T` fixtures (`test-worker`, `test-supervisor`) using `WIRE_VERSION_TEST = 255` and `always` / `never` control rules.
 - Git hooks, Dependabot config, GitHub Actions workflows, and operational/verification documentation.
+
+### Fixed & Updated
+- Fixed `.github/workflows/ci.yml` policy check self-matching `continue-on-error: true`.
+- Updated `toml` (`1.2.3+spec-1.1.0`), `sha2` (`0.11.3`), `serde` (`1.0.230`), and `actions/checkout` (`v7.0.1`).
 
 ### Compatibility
 - Output schema formats (`ManifestV1`, `TruthV1`, `AlertV1`, `ReportV1`, `Comparison`, `PairV1`, `AuditV1`) are pinned at `v = 1`.
