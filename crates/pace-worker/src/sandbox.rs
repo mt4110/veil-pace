@@ -367,6 +367,9 @@ pub fn is_local_only_route_payload(
     Ok(true)
 }
 
+/// Performs the pre-seccomp read-only `rtnetlink` inspection on Linux:
+/// verifies ONLY loopback link (`lo` / `IFF_LOOPBACK`) and ONLY loopback/local/reject routes
+/// across both IPv4 and IPv6, then closes the rtnetlink FD before returning.
 #[cfg(target_os = "linux")]
 pub fn verify_rtnetlink_local_only() -> Result<bool, SandboxError> {
     // Netlink constants
