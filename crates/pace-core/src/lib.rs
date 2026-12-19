@@ -14,4 +14,5 @@ pub mod matching;
 pub mod rules;
 pub mod schema;
 pub mod score;
+pub mod study;
 pub mod wire;

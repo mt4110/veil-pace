@@ -234,6 +234,36 @@ fn commit_verify_compare_and_sync_fault_injections() -> Result<(), Box<dyn Error
 }
 
 #[test]
+fn verifier_rejects_incorrect_manifest_count_breakdowns() -> Result<(), Box<dyn Error>> {
+    let artifacts = build_mock_run(Profile::AiBurst, 7)?;
+    for (name, oversized) in [("wrong-breakdown", false), ("oversized-count", true)] {
+        let mut storage = MockStorage::default();
+        commit_artifacts(&mut storage, name, &artifacts)?;
+        let mut manifest = verify_run_from_backend(&storage, name)?.manifest;
+        if oversized {
+            manifest.counts.fg = u32::MAX;
+            manifest.counts.bg = 1;
+        } else {
+            manifest.counts.fg += 1;
+            manifest.counts.bg -= 1;
+        }
+        let payload = canonical_json_line(&manifest)?;
+        let marker = format!("{}\n", sha256_hex(payload.as_bytes()));
+        let files = storage.files.get_mut(name).ok_or("missing run")?;
+        files.insert("manifest.json".into(), payload.into_bytes());
+        files.insert("COMPLETE".into(), marker.into_bytes());
+        let Err(error) = verify_run_from_backend(&storage, name) else {
+            return Err("incorrect count breakdown was accepted".into());
+        };
+        assert_eq!(
+            (error.exit_code, error.reason),
+            (6, "manifest_counts_mismatch")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn cli_input_errors_emit_only_to_stderr_without_echoing_raw_strings() -> Result<(), Box<dyn Error>>
 {
     let bin = env!("CARGO_BIN_EXE_veil-pace");
@@ -246,8 +276,8 @@ fn cli_input_errors_emit_only_to_stderr_without_echoing_raw_strings() -> Result<
     )?;
 
     let out = Command::new(bin)
-        .args(["lint"])
-        .arg(&bad_toml)
+        .current_dir(tmp.path())
+        .args(["lint", "bad.toml"])
         .args(["--format", "json"])
         .output()?;
     assert_eq!(out.status.code(), Some(2));
@@ -302,6 +332,60 @@ fn cli_input_errors_emit_only_to_stderr_without_echoing_raw_strings() -> Result<
         assert_eq!(p_out.status.code(), Some(0));
         let v: serde_json::Value = serde_json::from_slice(&p_out.stdout)?;
         assert_eq!(v["data"]["last_fg_ms"], exp_last);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_input_is_rooted_and_requires_unique_regular_files() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::symlink;
+
+    let bin = env!("CARGO_BIN_EXE_veil-pace");
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("inputs");
+    let nested = root.join("nested");
+    std::fs::create_dir_all(&nested)?;
+    let scenario = nested.join("scenario.toml");
+    let outside = tmp.path().join("outside.toml");
+    let fixture = include_bytes!("../../../examples/boundary.toml");
+    std::fs::write(&scenario, fixture)?;
+    std::fs::write(&outside, fixture)?;
+    std::fs::hard_link(&outside, root.join("hardlink.toml"))?;
+    symlink(&scenario, root.join("symlink.toml"))?;
+    symlink(&nested, root.join("alias"))?;
+
+    for (input, code, reason) in [
+        ("nested/scenario.toml", 0, None),
+        (
+            "nested/../nested/scenario.toml",
+            2,
+            Some("invalid_input_component"),
+        ),
+        ("hardlink.toml", 2, Some("invalid_input_file_type")),
+        ("symlink.toml", 2, Some("input_unreadable")),
+        ("alias/scenario.toml", 2, Some("input_unreadable")),
+        (
+            scenario.to_str().ok_or("fixture path is not UTF-8")?,
+            2,
+            Some("absolute_input_forbidden"),
+        ),
+    ] {
+        for command in ["lint", "plan"] {
+            let mut cmd = Command::new(bin);
+            cmd.current_dir(&root)
+                .args([command, input, "--format", "json"]);
+            if command == "plan" {
+                cmd.args(["--profile", "human"]);
+            }
+            let result = cmd.output()?;
+            assert_eq!(result.status.code(), Some(code), "{command} {input}");
+            if let Some(reason) = reason {
+                let diag: serde_json::Value = serde_json::from_slice(&result.stderr)?;
+                assert_eq!(diag["reason"], reason, "{command} {input}");
+                assert!(result.stdout.is_empty(), "{command} {input}");
+            }
+        }
     }
     Ok(())
 }

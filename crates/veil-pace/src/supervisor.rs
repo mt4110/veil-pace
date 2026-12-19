@@ -99,6 +99,35 @@ pub fn clear_signal_trigger() {
     RECEIVED_SIGNAL.store(0, Ordering::SeqCst);
 }
 
+/// Installs signal handlers that let an interrupted run reap its worker and record its state.
+#[cfg(target_os = "linux")]
+pub fn install_run_signal_handlers() -> std::io::Result<()> {
+    extern "C" fn record_signal(signal: libc::c_int) {
+        let _ = RECEIVED_SIGNAL.compare_exchange(0, signal, Ordering::Relaxed, Ordering::Relaxed);
+    }
+
+    // SAFETY: The handler only accesses a lock-free atomic. The mask and action are
+    // initialized before being passed to sigaction, and no old action is requested.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = record_signal as *const () as usize;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&raw mut action.sa_mask);
+        let mut signals: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut signals);
+        for signal in [libc::SIGINT, libc::SIGTERM] {
+            if libc::sigaction(signal, &raw const action, std::ptr::null_mut()) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::sigaddset(&raw mut signals, signal);
+        }
+        if libc::sigprocmask(libc::SIG_UNBLOCK, &raw const signals, std::ptr::null_mut()) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Resolves the final CLI exit code following §12 priority:
 /// `4 -> 5 -> manual_stop (130 / 143) -> first_other`.
 #[must_use]
@@ -454,29 +483,31 @@ pub fn validate_prepared_frame(
 pub mod linux_runner {
     use std::collections::BTreeSet;
     use std::fs::File;
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-    use std::os::unix::process::CommandExt;
-    use std::path::Path;
-    use std::process::{Command, Stdio};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     use pace_core::clock::{RunPlan, build_run_plan};
     use pace_core::evidence::AuditV1;
     use pace_core::rules::enabled_rules;
     use pace_core::schema::{NormalizedInput, Profile};
     use pace_core::wire::{
-        CheckBody, CloseBody, PrepareBody, WireFrame, decode_product_frame, encode_product_frame,
+        CheckBody, CloseBody, MAX_WIRE_FRAME_BYTES, PrepareBody, WireFrame, decode_product_frame,
+        encode_product_frame,
     };
 
     use super::{
-        BootClock, KILL_CONFIRM_TIMEOUT_MS, StreamAccumulator, WatchdogDecision, WatchdogState,
-        validate_prepared_frame, validate_ready_frame,
+        BootClock, CHECK_TIMEOUT_MS, KILL_CONFIRM_TIMEOUT_MS, PEER_IDLE_TIMEOUT_MS,
+        STARTUP_DEADLINE_MS, STOP_POLL_INTERVAL_MS, StopTrigger, StreamAccumulator,
+        WatchdogDecision, WatchdogState, pending_signal_trigger, validate_prepared_frame,
+        validate_ready_frame,
     };
     use crate::guard::{
-        GuardError, InstallV1, build_bwrap_args, evaluate_preflight_snapshot,
+        GuardError, InstallV1, MIN_FREE_SPACE_BYTES, evaluate_preflight_snapshot,
         evaluate_runtime_recheck, install_supervisor_seccomp,
         linux_os::{check_p1_host, collect_worker_procfs},
     };
+    use crate::launcher::{LauncherChild, spawn_launcher};
+    use crate::storage::{StorageBackend, linux_storage::LinuxStorage};
 
     /// Real Linux `CLOCK_BOOTTIME` clock.
     #[derive(Debug, Clone, Copy, Default)]
@@ -525,21 +556,7 @@ pub mod linux_runner {
             return Err(GuardError::new("pidfd_open_failed", Some("P3"), 3));
         }
         // SAFETY: Kernel returned a fresh owned file descriptor.
-        Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
-    }
-
-    fn pidfd_kill(pidfd: &OwnedFd) -> bool {
-        // SAFETY: `syscall(SYS_pidfd_send_signal, fd, SIGKILL, NULL, 0)` targets only the verified pidfd.
-        let rc = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                pidfd.as_raw_fd(),
-                libc::SIGKILL,
-                std::ptr::null::<libc::siginfo_t>(),
-                0_u32,
-            )
-        };
-        rc == 0
+        Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
     }
 
     fn pidfd_is_alive(pidfd: &OwnedFd) -> bool {
@@ -553,18 +570,87 @@ pub mod linux_runner {
         rc == 0
     }
 
-    fn read_bwrap_child_pid(status_file: &mut File) -> Result<u32, GuardError> {
-        let mut reader = BufReader::new(status_file);
-        let mut line = String::new();
+    fn nonblocking_reader(file: File) -> Result<BufReader<File>, GuardError> {
+        use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+        fcntl_getfl(&file)
+            .and_then(|flags| fcntl_setfl(&file, flags | OFlags::NONBLOCK))
+            .map_err(|_| GuardError::new("pipe_nonblocking_failed", Some("P3"), 3))?;
+        Ok(BufReader::new(file))
+    }
+
+    fn read_timed_line(
+        reader: &mut BufReader<File>,
+        deadline: u64,
+        timeout: GuardError,
+        observe_signals: bool,
+    ) -> Result<Vec<u8>, GuardError> {
+        let mut line = Vec::with_capacity(MAX_WIRE_FRAME_BYTES + 1);
+        loop {
+            if observe_signals && let Some(trigger) = pending_signal_trigger() {
+                let reason = if trigger == StopTrigger::SigTerm {
+                    "terminated"
+                } else {
+                    "cancelled"
+                };
+                return Err(GuardError::new(reason, None, trigger.exit_code()));
+            }
+            let left = deadline.saturating_sub(BootTimeClock.now_ms());
+            if left == 0 {
+                return Err(timeout);
+            }
+            let remaining = MAX_WIRE_FRAME_BYTES + 1 - line.len();
+            match Read::take(&mut *reader, remaining as u64).read_until(b'\n', &mut line) {
+                Ok(_) if line.len() <= MAX_WIRE_FRAME_BYTES => return Ok(line),
+                Ok(_) => {
+                    return Err(GuardError::new(
+                        "wire_line_too_large",
+                        timeout.check,
+                        timeout.exit_code,
+                    ));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && remaining > 0 => {}
+                Err(_) => {
+                    return Err(GuardError::new(
+                        "wire_read_failed",
+                        timeout.check,
+                        timeout.exit_code,
+                    ));
+                }
+            }
+            let mut poll_fd = libc::pollfd {
+                fd: reader.get_ref().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: poll reads one live entry and can wait only through the next deadline or signal poll.
+            if unsafe { libc::poll(&raw mut poll_fd, 1, left.min(STOP_POLL_INTERVAL_MS) as i32) }
+                < 0
+                && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+            {
+                return Err(GuardError::new(
+                    "pipe_poll_failed",
+                    timeout.check,
+                    timeout.exit_code,
+                ));
+            }
+        }
+    }
+
+    fn read_bwrap_child_pid(
+        reader: &mut BufReader<File>,
+        deadline: u64,
+    ) -> Result<u32, GuardError> {
         for _ in 0..8 {
-            line.clear();
-            let n = reader
-                .read_line(&mut line)
-                .map_err(|_| GuardError::new("bwrap_status_read_failed", Some("P3"), 3))?;
-            if n == 0 {
+            let line = read_timed_line(
+                reader,
+                deadline,
+                GuardError::new("startup_timeout", Some("P3"), 3),
+                false,
+            )?;
+            if line.is_empty() {
                 break;
             }
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line)
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&line)
                 && let Some(pid) = v.get("child-pid").and_then(serde_json::Value::as_u64)
             {
                 return u32::try_from(pid)
@@ -576,15 +662,15 @@ pub mod linux_runner {
 
     /// Runs `doctor` or `run` inside a fresh `bwrap` rootless container.
     ///
-    /// When `doctor_only` is `true`, validates `P1`..`P6` through `prepared` and closes cleanly
+    /// When `out` is absent, validates `P1`..`P6` through `prepared` and closes cleanly
     /// without sending any `grant`.
     pub fn execute_isolated(
         install: &InstallV1,
         input: &NormalizedInput,
         profile: Profile,
         seed: u32,
-        doctor_only: bool,
-        stop_dir: Option<&Path>,
+        storage: &mut LinuxStorage,
+        out: Option<&str>,
     ) -> Result<Option<IsolatedRunOutput>, GuardError> {
         if !cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
             return Err(GuardError::new("unsupported_arch", Some("P1"), 3));
@@ -598,7 +684,7 @@ pub mod linux_runner {
             .input_sha256()
             .map_err(|_| GuardError::new("input_hash_failed", Some("P2"), 5))?;
 
-        // Open worker binary RDONLY without O_CLOEXEC so bwrap can duplicate via `--file <fd>`.
+        // Pass the verified worker to bwrap via `--file <fd>`.
         let worker_file = File::open(&install.worker)
             .map_err(|_| GuardError::new("worker_open_failed", Some("P1"), 3))?;
         let worker_fd = worker_file.as_raw_fd();
@@ -619,55 +705,41 @@ pub mod linux_runner {
                 3,
             ));
         }
-
-        // `worker_fd` and `status_w_raw` are opened with O_CLOEXEC; clear FD_CLOEXEC only for those two in `pre_exec`.
-        let bwrap_args = build_bwrap_args(worker_fd, status_w_raw);
-        let mut cmd = Command::new(&install.launcher);
-        cmd.args(&bwrap_args)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-
-        // SAFETY: `pre_exec` only clears FD_CLOEXEC on the two explicit FDs handed to bwrap.
-        unsafe {
-            cmd.pre_exec(move || {
-                let rc1 = libc::fcntl(worker_fd, libc::F_SETFD, 0);
-                let rc2 = libc::fcntl(status_w_raw, libc::F_SETFD, 0);
-                if rc1 != 0 || rc2 != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+        let free_space_bytes = storage.available_bytes();
+        if free_space_bytes.is_none_or(|bytes| bytes < MIN_FREE_SPACE_BYTES) {
+            return Err(GuardError::new("p2_insufficient_space", Some("P2"), 3));
+        }
+        if out.is_some() {
+            storage
+                .try_lock_run_root()
+                .map_err(|e| GuardError::new(e.reason, Some("P2"), e.exit_code))?;
         }
 
-        let mut child = cmd
-            .spawn()
+        // SAFETY: The product CLI is single-threaded, and P1 verified the launcher and worker.
+        let mut child = unsafe { spawn_launcher(&install.launcher, worker_file, status_w) }
             .map_err(|_| GuardError::new("launcher_spawn_failed", Some("P3"), 3))?;
-        drop(worker_file);
-        drop(status_w);
-
         let launcher_pid = child.id();
-        let launcher_pidfd = pidfd_open_raw(launcher_pid)?;
 
         // Supervisor applies seccomp filter right after spawning launcher!
-        install_supervisor_seccomp()?;
+        if let Err(e) = install_supervisor_seccomp() {
+            return Err(abort_run(&mut child, &clock, e));
+        }
 
-        let mut status_file = File::from(status_r);
-        let worker_pid = match read_bwrap_child_pid(&mut status_file) {
+        let startup_deadline = t_start.saturating_add(STARTUP_DEADLINE_MS);
+        let mut status_reader = match nonblocking_reader(File::from(status_r)) {
+            Ok(reader) => reader,
+            Err(e) => return Err(abort_run(&mut child, &clock, e)),
+        };
+        let worker_pid = match read_bwrap_child_pid(&mut status_reader, startup_deadline) {
             Ok(p) => p,
             Err(e) => {
-                let _ = pidfd_kill(&launcher_pidfd);
-                let _ = child.wait();
-                return Err(e);
+                return Err(abort_run(&mut child, &clock, e));
             }
         };
         let worker_pidfd = match pidfd_open_raw(worker_pid) {
             Ok(fd) => fd,
             Err(e) => {
-                let _ = pidfd_kill(&launcher_pidfd);
-                let _ = child.wait();
-                return Err(e);
+                return Err(abort_run(&mut child, &clock, e));
             }
         };
 
@@ -679,73 +751,75 @@ pub mod linux_runner {
             .stdout
             .take()
             .ok_or_else(|| GuardError::new("stdout_missing", Some("P3"), 3))?;
-        let mut out_reader = BufReader::new(child_out);
+        let mut out_reader = match nonblocking_reader(child_out) {
+            Ok(reader) => reader,
+            Err(e) => return Err(abort_run(&mut child, &clock, e)),
+        };
 
         let mut wd = WatchdogState::new(t_start);
         let mut in_seq: u32 = 1;
         let mut out_seq: u32 = 1;
 
-        let read_next_frame = |reader: &mut BufReader<std::process::ChildStdout>,
-                               seq: &mut u32|
-         -> Result<WireFrame, GuardError> {
-            let mut buf = Vec::with_capacity(8192);
-            let n = reader
-                .read_until(b'\n', &mut buf)
-                .map_err(|_| GuardError::new("wire_read_failed", None, 4))?;
-            if n == 0 {
-                return Err(GuardError::new("wire_eof", None, 4));
-            }
-            let frame =
-                decode_product_frame(&buf, *seq).map_err(|e| GuardError::new(e.reason, None, 4))?;
-            *seq += 1;
-            Ok(frame)
-        };
-
-        let send_frame = |writer: &mut std::process::ChildStdin,
-                          seq: &mut u32,
-                          frame: &WireFrame|
-         -> Result<(), GuardError> {
-            let line = encode_product_frame(*seq, frame)
-                .map_err(|e| GuardError::new(e.reason, None, 4))?;
-            *seq += 1;
-            writer
-                .write_all(line.as_bytes())
-                .and_then(|()| writer.flush())
-                .map_err(|_| GuardError::new("wire_write_failed", None, 4))
-        };
+        let send_frame =
+            |writer: &mut File, seq: &mut u32, frame: &WireFrame| -> Result<(), GuardError> {
+                let line = encode_product_frame(*seq, frame)
+                    .map_err(|e| GuardError::new(e.reason, None, 4))?;
+                *seq += 1;
+                writer
+                    .write_all(line.as_bytes())
+                    .and_then(|()| writer.flush())
+                    .map_err(|_| GuardError::new("wire_write_failed", None, 4))
+            };
 
         // Wait for `ready`
-        let ready = match read_next_frame(&mut out_reader, &mut in_seq) {
+        let startup_timeout = || GuardError::new("startup_timeout", Some("P3"), 3);
+        let ready = match read_worker_frame(
+            &mut out_reader,
+            &mut in_seq,
+            startup_deadline,
+            startup_timeout(),
+            false,
+        ) {
             Ok(WireFrame::Ready(r)) => r,
             Ok(_) => {
-                cleanup_children(&launcher_pidfd, Some(&worker_pidfd), &mut child, &clock);
-                return Err(GuardError::new("expected_ready", Some("P6"), 3));
+                return Err(abort_run(
+                    &mut child,
+                    &clock,
+                    GuardError::new("expected_ready", Some("P6"), 3),
+                ));
             }
             Err(e) => {
-                cleanup_children(&launcher_pidfd, Some(&worker_pidfd), &mut child, &clock);
-                return Err(e);
+                return Err(abort_run(&mut child, &clock, e));
             }
         };
         if validate_ready_frame(&ready).is_err() {
-            cleanup_children(&launcher_pidfd, Some(&worker_pidfd), &mut child, &clock);
-            return Err(GuardError::new("ready_validation_failed", Some("P6"), 3));
+            return Err(abort_run(
+                &mut child,
+                &clock,
+                GuardError::new("ready_validation_failed", Some("P6"), 3),
+            ));
         }
 
         // Collect procfs P3-P5 snapshot
-        let alive = pidfd_is_alive(&launcher_pidfd) && pidfd_is_alive(&worker_pidfd);
-        let snap = collect_worker_procfs(
+        let alive = pidfd_is_alive(child.pidfd()) && pidfd_is_alive(&worker_pidfd);
+        let mut snap = match collect_worker_procfs(
             worker_pid,
             launcher_pid,
             alive,
             Some(ready.routes_local_only),
             Some(ready.probes.clone()),
             true,
-        )?;
+        ) {
+            Ok(snap) => snap,
+            Err(e) => {
+                return Err(abort_run(&mut child, &clock, e));
+            }
+        };
+        snap.free_space_bytes = free_space_bytes;
         let checks = match evaluate_preflight_snapshot(&snap) {
             Ok(c) => c,
             Err(e) => {
-                cleanup_children(&launcher_pidfd, Some(&worker_pidfd), &mut child, &clock);
-                return Err(e);
+                return Err(abort_run(&mut child, &clock, e));
             }
         };
 
@@ -761,39 +835,71 @@ pub mod linux_runner {
                 seed,
             }),
         ) {
-            cleanup_children(&launcher_pidfd, Some(&worker_pidfd), &mut child, &clock);
-            return Err(e);
+            return Err(abort_run(&mut child, &clock, e));
         }
 
         // Wait for `prepared`
-        let prepared = match read_next_frame(&mut out_reader, &mut in_seq) {
+        let prepared = match read_worker_frame(
+            &mut out_reader,
+            &mut in_seq,
+            startup_deadline,
+            startup_timeout(),
+            false,
+        ) {
             Ok(WireFrame::Prepared(p)) => p,
+            Err(e) => return Err(abort_run(&mut child, &clock, e)),
             _ => {
-                cleanup_children(&launcher_pidfd, Some(&worker_pidfd), &mut child, &clock);
-                return Err(GuardError::new("expected_prepared", Some("P6"), 3));
+                return Err(abort_run(
+                    &mut child,
+                    &clock,
+                    GuardError::new("expected_prepared", Some("P6"), 3),
+                ));
             }
         };
         let enabled = enabled_rules(&input.sensors);
         if validate_prepared_frame(&prepared, &plan, &input_sha256, profile, seed, &enabled)
             .is_err()
         {
-            cleanup_children(&launcher_pidfd, Some(&worker_pidfd), &mut child, &clock);
-            return Err(GuardError::new("prepared_mismatch", Some("P6"), 3));
+            return Err(abort_run(
+                &mut child,
+                &clock,
+                GuardError::new("prepared_mismatch", Some("P6"), 3),
+            ));
         }
         let now = clock.now_ms();
         if wd.check_startup_deadline(now).is_err() {
-            cleanup_children(&launcher_pidfd, Some(&worker_pidfd), &mut child, &clock);
-            return Err(GuardError::new("startup_timeout", Some("P3"), 3));
+            return Err(abort_run(
+                &mut child,
+                &clock,
+                GuardError::new("startup_timeout", Some("P3"), 3),
+            ));
         }
         wd.mark_prepared_ok(now);
 
-        if doctor_only {
+        let Some(out) = out else {
             let _ = send_frame(&mut child_in, &mut out_seq, &WireFrame::Close(CloseBody {}));
             drop(child_in);
-            if !confirm_clean_exit(&launcher_pidfd, &worker_pidfd, &mut child, &clock) {
+            if !confirm_clean_exit(&worker_pidfd, &mut child, &clock) {
                 return Err(GuardError::new("cleanup_unconfirmed", None, 4));
             }
             return Ok(None);
+        };
+        if storage
+            .available_bytes()
+            .is_none_or(|bytes| bytes < MIN_FREE_SPACE_BYTES)
+        {
+            return Err(abort_run(
+                &mut child,
+                &clock,
+                GuardError::new("p2_insufficient_space", Some("P2"), 3),
+            ));
+        }
+        if let Err(e) = storage.begin_run(out) {
+            return Err(abort_run(
+                &mut child,
+                &clock,
+                GuardError::new(e.reason, Some("P2"), e.exit_code),
+            ));
         }
 
         // Replay grant/check loop
@@ -802,10 +908,16 @@ pub mod linux_runner {
 
         loop {
             let now = clock.now_ms();
-            if let Some(dir) = stop_dir
-                && dir.join("STOP").exists()
-            {
-                wd.request_manual_stop(now, super::StopTrigger::StopFile);
+            match storage.has_stop_file(out) {
+                Ok(true) => wd.request_manual_stop(now, super::StopTrigger::StopFile),
+                Ok(false) => {}
+                Err(e) => {
+                    return Err(abort_run(
+                        &mut child,
+                        &clock,
+                        GuardError::new(e.reason, Some("P2"), e.exit_code),
+                    ));
+                }
             }
             if let Some(trig) = super::pending_signal_trigger() {
                 wd.request_manual_stop(now, trig);
@@ -818,8 +930,11 @@ pub mod linux_runner {
                 } => {
                     let grant_id = out_seq;
                     if acc.open_grant(grant_id, budget).is_err() {
-                        cleanup_children(&launcher_pidfd, Some(&worker_pidfd), &mut child, &clock);
-                        return Err(GuardError::new("grant_open_failed", None, 4));
+                        return Err(abort_run(
+                            &mut child,
+                            &clock,
+                            GuardError::new("grant_open_failed", None, 4),
+                        ));
                     }
                     if let Err(e) = send_frame(
                         &mut child_in,
@@ -830,50 +945,42 @@ pub mod linux_runner {
                             budget,
                         }),
                     ) {
-                        cleanup_children(&launcher_pidfd, Some(&worker_pidfd), &mut child, &clock);
-                        return Err(e);
+                        return Err(abort_run(&mut child, &clock, e));
                     }
 
                     // Consume frames until `yield` or `done`.
                     loop {
-                        let frame = match read_next_frame(&mut out_reader, &mut in_seq) {
+                        let deadline = clock.now_ms().saturating_add(PEER_IDLE_TIMEOUT_MS);
+                        let frame = match read_worker_frame(
+                            &mut out_reader,
+                            &mut in_seq,
+                            deadline,
+                            GuardError::new("peer_idle_timeout", None, 4),
+                            true,
+                        ) {
                             Ok(f) => f,
                             Err(e) => {
-                                cleanup_children(
-                                    &launcher_pidfd,
-                                    Some(&worker_pidfd),
-                                    &mut child,
-                                    &clock,
-                                );
-                                return Err(e);
+                                return Err(abort_run(&mut child, &clock, e));
                             }
                         };
                         wd.on_peer_frame(clock.now_ms());
                         match frame {
                             WireFrame::Event(_) | WireFrame::Alert(_) => {
                                 if acc.push_data_frame(frame).is_err() {
-                                    cleanup_children(
-                                        &launcher_pidfd,
-                                        Some(&worker_pidfd),
+                                    return Err(abort_run(
                                         &mut child,
                                         &clock,
-                                    );
-                                    return Err(GuardError::new(
-                                        "stream_contract_violated",
-                                        None,
-                                        4,
+                                        GuardError::new("stream_contract_violated", None, 4),
                                     ));
                                 }
                             }
                             WireFrame::Yield(y) => {
                                 if acc.close_grant(y.id, y.used).is_err() {
-                                    cleanup_children(
-                                        &launcher_pidfd,
-                                        Some(&worker_pidfd),
+                                    return Err(abort_run(
                                         &mut child,
                                         &clock,
-                                    );
-                                    return Err(GuardError::new("yield_mismatch", None, 4));
+                                        GuardError::new("yield_mismatch", None, 4),
+                                    ));
                                 }
                                 break;
                             }
@@ -882,25 +989,21 @@ pub mod linux_runner {
                                     || d.events as usize != acc.truth.len()
                                     || d.alerts as usize != acc.alerts.len()
                                 {
-                                    cleanup_children(
-                                        &launcher_pidfd,
-                                        Some(&worker_pidfd),
+                                    return Err(abort_run(
                                         &mut child,
                                         &clock,
-                                    );
-                                    return Err(GuardError::new("done_counts_mismatch", None, 4));
+                                        GuardError::new("done_counts_mismatch", None, 4),
+                                    ));
                                 }
                                 final_audit = Some(d.audit);
                                 break;
                             }
                             _ => {
-                                cleanup_children(
-                                    &launcher_pidfd,
-                                    Some(&worker_pidfd),
+                                return Err(abort_run(
                                     &mut child,
                                     &clock,
-                                );
-                                return Err(GuardError::new("unexpected_frame_in_grant", None, 4));
+                                    GuardError::new("unexpected_frame_in_grant", None, 4),
+                                ));
                             }
                         }
                     }
@@ -916,16 +1019,10 @@ pub mod linux_runner {
                             &mut in_seq,
                             worker_pid,
                             launcher_pid,
-                            &launcher_pidfd,
+                            child.pidfd(),
                             &worker_pidfd,
                         ) {
-                            cleanup_children(
-                                &launcher_pidfd,
-                                Some(&worker_pidfd),
-                                &mut child,
-                                &clock,
-                            );
-                            return Err(e);
+                            return Err(abort_run(&mut child, &clock, e));
                         }
                         break;
                     }
@@ -940,26 +1037,28 @@ pub mod linux_runner {
                         &mut in_seq,
                         worker_pid,
                         launcher_pid,
-                        &launcher_pidfd,
+                        child.pidfd(),
                         &worker_pidfd,
                     ) {
-                        cleanup_children(&launcher_pidfd, Some(&worker_pidfd), &mut child, &clock);
-                        return Err(e);
+                        return Err(abort_run(&mut child, &clock, e));
                     }
                 }
                 WatchdogDecision::StoppingGracefully => {
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 WatchdogDecision::AbortAndKill { code, reason } => {
-                    cleanup_children(&launcher_pidfd, Some(&worker_pidfd), &mut child, &clock);
-                    return Err(GuardError::new(reason, None, code));
+                    return Err(abort_run(
+                        &mut child,
+                        &clock,
+                        GuardError::new(reason, None, code),
+                    ));
                 }
             }
         }
 
         let _ = send_frame(&mut child_in, &mut out_seq, &WireFrame::Close(CloseBody {}));
         drop(child_in);
-        if !confirm_clean_exit(&launcher_pidfd, &worker_pidfd, &mut child, &clock) {
+        if !confirm_clean_exit(&worker_pidfd, &mut child, &clock) {
             return Err(GuardError::new("cleanup_unconfirmed", None, 4));
         }
 
@@ -977,12 +1076,30 @@ pub mod linux_runner {
         }))
     }
 
+    fn read_worker_frame(
+        reader: &mut BufReader<File>,
+        seq: &mut u32,
+        deadline: u64,
+        timeout: GuardError,
+        observe_signals: bool,
+    ) -> Result<WireFrame, GuardError> {
+        let (check, code) = (timeout.check, timeout.exit_code);
+        let line = read_timed_line(reader, deadline, timeout, observe_signals)?;
+        if line.is_empty() {
+            return Err(GuardError::new("wire_eof", check, code));
+        }
+        let frame = decode_product_frame(&line, *seq)
+            .map_err(|e| GuardError::new(e.reason, check, code))?;
+        *seq += 1;
+        Ok(frame)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn perform_check_cycle(
         wd: &mut WatchdogState,
         clock: &BootTimeClock,
-        child_in: &mut std::process::ChildStdin,
-        out_reader: &mut BufReader<std::process::ChildStdout>,
+        child_in: &mut File,
+        out_reader: &mut BufReader<File>,
         out_seq: &mut u32,
         in_seq: &mut u32,
         worker_pid: u32,
@@ -991,7 +1108,8 @@ pub mod linux_runner {
         worker_pidfd: &OwnedFd,
     ) -> Result<(), GuardError> {
         let check_id = *out_seq;
-        wd.begin_check(clock.now_ms());
+        let check_started = clock.now_ms();
+        wd.begin_check(check_started);
         let line = encode_product_frame(*out_seq, &WireFrame::Check(CheckBody { id: check_id }))
             .map_err(|_| GuardError::new("check_encode_failed", None, 4))?;
         *out_seq += 1;
@@ -1000,16 +1118,13 @@ pub mod linux_runner {
             .and_then(|()| child_in.flush())
             .map_err(|_| GuardError::new("check_write_failed", None, 4))?;
 
-        let mut buf = Vec::with_capacity(8192);
-        let n = out_reader
-            .read_until(b'\n', &mut buf)
-            .map_err(|_| GuardError::new("checked_read_failed", None, 4))?;
-        if n == 0 {
-            return Err(GuardError::new("checked_eof", None, 4));
-        }
-        let frame = decode_product_frame(&buf, *in_seq)
-            .map_err(|_| GuardError::new("checked_decode_failed", None, 4))?;
-        *in_seq += 1;
+        let frame = read_worker_frame(
+            out_reader,
+            in_seq,
+            check_started.saturating_add(CHECK_TIMEOUT_MS),
+            GuardError::new("check_timeout", None, 4),
+            true,
+        )?;
         let WireFrame::Checked(checked) = frame else {
             return Err(GuardError::new("expected_checked", None, 4));
         };
@@ -1031,42 +1146,48 @@ pub mod linux_runner {
     }
 
     fn confirm_clean_exit(
-        launcher_pidfd: &OwnedFd,
         worker_pidfd: &OwnedFd,
-        child: &mut std::process::Child,
+        child: &mut LauncherChild,
         clock: &BootTimeClock,
     ) -> bool {
         let start = clock.now_ms();
         loop {
-            let worker_done = !pidfd_is_alive(worker_pidfd);
-            let launcher_done = matches!(child.try_wait(), Ok(Some(st)) if st.success());
-            if worker_done && launcher_done {
-                return true;
+            match child.try_wait() {
+                Ok(Some(status)) => return status.success() && !pidfd_is_alive(worker_pidfd),
+                Ok(None) => {}
+                Err(_) => return false,
             }
             if clock.now_ms().saturating_sub(start) >= KILL_CONFIRM_TIMEOUT_MS {
-                cleanup_children(launcher_pidfd, Some(worker_pidfd), child, clock);
+                cleanup_children(child, clock);
                 return false;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 
-    fn cleanup_children(
-        launcher_pidfd: &OwnedFd,
-        worker_pidfd: Option<&OwnedFd>,
-        child: &mut std::process::Child,
-        clock: &BootTimeClock,
-    ) {
-        if let Some(wfd) = worker_pidfd {
-            let _ = pidfd_kill(wfd);
-        }
-        let _ = pidfd_kill(launcher_pidfd);
+    fn cleanup_children(child: &mut LauncherChild, clock: &BootTimeClock) -> bool {
+        child.kill();
         let start = clock.now_ms();
         while clock.now_ms().saturating_sub(start) < KILL_CONFIRM_TIMEOUT_MS {
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                return;
+            match child.try_wait() {
+                Ok(Some(status)) => return matches!(status.code(), Some(0 | 1)),
+                Ok(None) => {}
+                Err(_) => return false,
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        false
+    }
+
+    fn abort_run(
+        child: &mut LauncherChild,
+        clock: &BootTimeClock,
+        reason: GuardError,
+    ) -> GuardError {
+        if cleanup_children(child, clock) {
+            reason
+        } else {
+            GuardError::new("cleanup_unconfirmed", None, 4)
         }
     }
 }

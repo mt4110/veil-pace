@@ -4,6 +4,24 @@ All notable changes to `veil-pace` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
+### Added
+
+- `study` reanalyzes a verified run with two count windows and two timer rules. It reports virtual time to detection, lead time, background controls, and hypothetical authorization decisions after a verified `touch` alert.
+- Administrator-owned case declarations pin replay conditions and can assert expected outcomes or an exact manifest hash. The Linux reader checks caller identity and permissions before reading a snapshot.
+
+### Fixed
+
+- Validate foreground and background counts individually in the v1 evidence verifier.
+- Restrict input reads to bounded, unique regular files. Check free space and serialize output creation before replay.
+- Use a Linux subreaper to recover the worker when the supervisor terminates.
+
+### Compatibility
+
+- Existing v1 run artifacts stay readable. `study` has its own versioned result.
+- The replay and study CLI require the administrator-provisioned Linux lab. See [study setup and results](docs/study.md).
+
 ## [0.1.0] - 2026-12-15
 
 ### Added

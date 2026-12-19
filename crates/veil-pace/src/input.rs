@@ -1,73 +1,113 @@
 //! Input loading and validation helpers for `veil-pace`.
 
-use std::fs::File;
-use std::io::Read;
-use std::path::{Component, Path, PathBuf};
-
-/// Validates a relative input path against §13 rules:
-/// relative only, depth `<= 4`, each component `[a-z0-9_-]{1,64}`, file name ends in `.toml`.
-pub fn resolve_relative_input_path(root: &Path, rel: &Path) -> Result<PathBuf, InputError> {
-    if rel.is_absolute() {
-        return Err(InputError::new("absolute_input_forbidden", 2));
-    }
-    let mut depth = 0usize;
-    let mut cur = root.to_path_buf();
-    let comps: Vec<Component<'_>> = rel.components().collect();
-    if comps.is_empty() || comps.len() > 4 {
-        return Err(InputError::new("invalid_input_depth", 2));
-    }
-    for (idx, comp) in comps.iter().enumerate() {
-        let Component::Normal(os_s) = comp else {
-            return Err(InputError::new("invalid_input_component", 2));
-        };
-        let Some(s) = os_s.to_str() else {
-            return Err(InputError::new("invalid_input_component", 2));
-        };
-        let is_last = idx + 1 == comps.len();
-        let stem = if is_last {
-            let Some(st) = s.strip_suffix(".toml") else {
-                return Err(InputError::new("missing_toml_suffix", 2));
-            };
-            st
-        } else {
-            s
-        };
-        if stem.is_empty()
-            || stem.len() > 64
-            || !stem
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-        {
-            return Err(InputError::new("invalid_input_component", 2));
-        }
-        depth += 1;
-        cur.push(s);
-        let meta =
-            std::fs::symlink_metadata(&cur).map_err(|_| InputError::new("input_unreadable", 2))?;
-        if meta.file_type().is_symlink() {
-            return Err(InputError::new("symlink_input_forbidden", 2));
-        }
-    }
-    let _ = depth;
-    Ok(cur)
-}
+use std::path::Path;
 
 use pace_core::schema::{
     LabV1, MAX_TOML_BYTES, NormalizedInput, ScenarioV1, SchemaError, SensorsV1, parse_lab_toml,
     parse_scenario_toml, parse_sensors_toml,
 };
 
-/// Reads at most `MAX_TOML_BYTES + 1` bytes from a regular non-symlink file.
+/// Reads a bounded TOML file relative to the caller's working directory.
 pub fn read_bounded_input(path: &Path) -> Result<Vec<u8>, InputError> {
-    let meta =
-        std::fs::symlink_metadata(path).map_err(|_| InputError::new("input_unreadable", 2))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    read_rooted_input(Path::new("."), path.strip_prefix("./").unwrap_or(path))
+}
+
+/// Validates and opens a relative TOML path without following links.
+pub fn read_rooted_input(root: &Path, path: &Path) -> Result<Vec<u8>, InputError> {
+    validate_input_path(path)?;
+    read_input_file(root, path)
+}
+
+pub(crate) fn validate_input_path(path: &Path) -> Result<(), InputError> {
+    if path.is_absolute() {
+        return Err(InputError::new("absolute_input_forbidden", 2));
+    }
+    let parts: Vec<_> = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .split(|&b| b == b'/')
+        .collect();
+    if parts.len() > 4 {
+        return Err(InputError::new("invalid_input_depth", 2));
+    }
+    for (idx, part) in parts.iter().enumerate() {
+        let stem = if idx + 1 == parts.len() {
+            part.strip_suffix(b".toml")
+                .ok_or_else(|| InputError::new("missing_toml_suffix", 2))?
+        } else {
+            part
+        };
+        if stem.is_empty()
+            || stem.len() > 64
+            || !stem
+                .iter()
+                .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            return Err(InputError::new("invalid_input_component", 2));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn read_input_file(root: &Path, path: &Path) -> Result<Vec<u8>, InputError> {
+    use rustix::fs::{CWD, Mode, OFlags};
+    use std::fs::File;
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file_flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let unreadable = |_| InputError::new("input_unreadable", 2);
+
+    #[cfg(target_os = "linux")]
+    let fd = {
+        use rustix::fs::{ResolveFlags, openat2};
+
+        let root_fd = openat2(
+            CWD,
+            root,
+            dir_flags,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        )
+        .map_err(unreadable)?;
+        openat2(
+            &root_fd,
+            path,
+            file_flags,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
+        )
+        .map_err(unreadable)?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let fd = {
+        use rustix::fs::openat;
+
+        let mut dir = openat(CWD, root, dir_flags, Mode::empty()).map_err(unreadable)?;
+        let parents = path
+            .parent()
+            .ok_or_else(|| InputError::new("invalid_input_component", 2))?;
+        let file = path
+            .file_name()
+            .ok_or_else(|| InputError::new("invalid_input_component", 2))?;
+        for component in parents {
+            dir = openat(&dir, component, dir_flags, Mode::empty()).map_err(unreadable)?;
+        }
+        openat(&dir, file, file_flags, Mode::empty()).map_err(unreadable)?
+    };
+
+    let file = File::from(fd);
+    let meta = file
+        .metadata()
+        .map_err(|_| InputError::new("input_unreadable", 2))?;
+    if !meta.is_file() || meta.nlink() != 1 {
         return Err(InputError::new("invalid_input_file_type", 2));
     }
     if meta.len() > MAX_TOML_BYTES as u64 {
         return Err(InputError::new("input_too_large", 2));
     }
-    let file = File::open(path).map_err(|_| InputError::new("input_unreadable", 2))?;
     let mut buf = Vec::with_capacity(MAX_TOML_BYTES + 1);
     file.take((MAX_TOML_BYTES + 1) as u64)
         .read_to_end(&mut buf)
@@ -76,6 +116,11 @@ pub fn read_bounded_input(path: &Path) -> Result<Vec<u8>, InputError> {
         return Err(InputError::new("input_too_large", 2));
     }
     Ok(buf)
+}
+
+#[cfg(not(unix))]
+fn read_input_file(_: &Path, _: &Path) -> Result<Vec<u8>, InputError> {
+    Err(InputError::new("unsupported_input_os", 2))
 }
 
 /// Validates an input bundle (`scenario`, optional `lab`, optional `sensors`) from bytes.

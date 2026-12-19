@@ -12,6 +12,14 @@
 
 ---
 
+## Compare timing rules in v0.2.0
+
+The Linux `study` command applies four timing rules to a verified run. This excerpt is from an isolated Linux lab run of `overnight` with `ai_burst`, seed 7, and 500 ms of virtual delivery latency. A two-event window arrived 113 ms before the next stage. Both timer rules arrived after it. The two events at the same timestamp count separately.
+
+![study terminal output showing 113 ms of lead time for gap2 and negative lead time for the other three rules](docs/images/study-terminal.png)
+
+See [study setup and results](docs/study.md) for the case format and reproduction steps.
+
 ## What the Lab Measures
 
 Inputs are strict synthetic TOML declarations (`examples/*.toml`), lab settings, and sensor rules. Outputs are per-stage detection time (`TTD`), lead time before the next stage (`lead`), pure background false alerts, and independently verifiable evidence (`ManifestV1`, `TruthV1`, `AlertV1`, `ReportV1`, `Comparison`).
@@ -34,7 +42,7 @@ Below are the **design-calculated expected values** for `examples/boundary.toml`
 
 ## Lab Setup and Verified Environments
 
-- **Runtime requirement**: `run`, `doctor`, `stop`, `verify`, and `compare` execution is **Linux-only** (Linux 6.6+, non-setuid `bubblewrap` 0.11.0, user namespaces, pidfd, seccomp filter, procfs, IPv6 route checks). On macOS or other hosts, only `lint`, `plan`, pure unit tests (`U`), and reading already-exported JSON/Markdown are supported.
+- **Runtime requirement**: `run`, `doctor`, `stop`, `verify`, `compare`, and `study` execution is **Linux-only** (Linux 6.6+, non-setuid `bubblewrap` 0.11.0, user namespaces, pidfd, seccomp filter, procfs, IPv6 route checks). On macOS or other hosts, only `lint`, `plan`, pure unit tests (`U`), and reading already-exported JSON/Markdown are supported.
 - **Verification status**: Pure unit/contract tests (`U`, 10 targets) and `xtask` policy/audit tests (4 targets) pass on macOS arm64, and the full **Linux `x86_64` isolated lab suite (`L` 6 items + `T` 3 items) passes** on Ubuntu 26.04.1 LTS (Linux 7.0.0, `bubblewrap 0.11.1`). Static `aarch64-unknown-linux-musl` binaries cross-compile cleanly, while `aarch64` Linux hardware execution remains unexecuted; see [docs/lab.md](docs/lab.md) and [docs/verification.md](docs/verification.md).
 
 ## Preview the Timeline (Runs Offline Anywhere)

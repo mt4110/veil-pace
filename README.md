@@ -12,6 +12,14 @@
 
 ---
 
+## v0.2.0 で検知のタイミングを比較する
+
+Linux の隔離ラボで確定した1走を、`study` で4種類の検知方式にかけられます。下は `overnight` の `ai_burst`、seed 7 を使った実機出力の抜粋です。配送遅延を仮想時計上の 500 ms に固定すると、1秒の2件窓は次の段階に113 ms先着し、1秒待つ2方式は遅着しました。同時刻の2件を別々に数えています。
+
+![study の端末出力。3件窓は104 ms遅着、2件窓は113 ms先着、固定待ちは887 ms遅着、静穏待ちは1104 ms遅着](docs/images/study-terminal.png)
+
+ケースの作り方、4方式の違い、反復試験の結果は [study の使い方と検証結果](docs/study.md) を参照してください。
+
 ## 何を測るか・最初の比較表
 
 入力は合成シナリオ（`examples/*.toml`）・固定ラボ設定・固定センサー設定で、出力は各段階の検知時間（TTD）、次段階までの余裕時間（lead）、純背景誤報件数、検証可能な証跡（`ManifestV1`, `TruthV1`, `AlertV1`, `ReportV1`, `Comparison`）です。
@@ -34,7 +42,7 @@
 
 ## ラボの準備・対応環境
 
-- **実行環境**: `run` / `doctor` / `stop` / `verify` / `compare` の実再生・実検査は **Linux 専用**（Linux 6.6 系以降推奨、非 setuid `bubblewrap` 0.11.0、user namespace、pidfd、seccomp filter、procfs、IPv6 経路検査が必要）。macOS 等の他 OS では `lint` / `plan` の純粋計算、U 単体試験、出力済み JSON/Markdown の閲覧のみ実行できます。
+- **実行環境**: `run` / `doctor` / `stop` / `verify` / `compare` / `study` の実再生・実検査は **Linux 専用**（Linux 6.6 系以降推奨、非 setuid `bubblewrap` 0.11.0、user namespace、pidfd、seccomp filter、procfs、IPv6 経路検査が必要）。macOS 等の他 OS では `lint` / `plan` の純粋計算、U 単体試験、出力済み JSON/Markdown の閲覧のみ実行できます。
 - **配備・確認状況**: 純粋検査（U 10 ターゲット）および `xtask`（4 ターゲット）に加え、隔離 Linux `x86_64` ラボ（Ubuntu 26.04.1 LTS / Linux 7.0.0 / `bubblewrap 0.11.1`）で **L（6項目）・T（3項目）すべて合格** しています（[docs/verification.md](docs/verification.md)）。`aarch64-unknown-linux-musl` 版は静的クロスコンパイルのみ確認済みであり、`aarch64` Linux 実機での追試は未実施です（[docs/lab.md](docs/lab.md)）。
 
 ## まず時刻表を見る（非 Linux でも実行可能）

@@ -357,7 +357,8 @@ pub fn write_partial_marker<S: StorageBackend>(
     };
     let line =
         canonical_json_line(&partial).map_err(|_| StorageError::new("partial_encode_failed", 5))?;
-    storage.write_and_sync_file(dir, "partial.json", line.as_bytes())
+    storage.write_and_sync_file(dir, "partial.json", line.as_bytes())?;
+    storage.fsync_run_dir(dir)
 }
 
 /// Verifies a completed run directory strictly from the read files (no re-opening paths).
@@ -369,7 +370,12 @@ pub fn verify_run_from_backend<S: StorageBackend>(
         return Err(StorageError::new("invalid_out_name", 2));
     }
     let files = storage.read_run_files(dir)?;
+    verify_run_snapshot(&files)
+}
 
+pub(crate) fn verify_run_snapshot(
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<VerifiedRun, StorageError> {
     if files.contains_key("COMPLETE.pending") || files.contains_key("partial.json") {
         return Err(StorageError::new("incomplete_artifacts_present", 6));
     }
@@ -450,8 +456,9 @@ pub fn verify_run_from_backend<S: StorageBackend>(
 
     let truth = parse_jsonl::<TruthV1>(truth_bytes)?;
     let alerts = parse_jsonl::<AlertV1>(alerts_bytes)?;
-    if truth.len() as u32 != manifest.counts.fg + manifest.counts.bg
-        || alerts.len() as u32 != manifest.counts.alerts
+    if u32::try_from(plan.fg.len()).ok() != Some(manifest.counts.fg)
+        || u32::try_from(plan.bg.len()).ok() != Some(manifest.counts.bg)
+        || u32::try_from(alerts.len()).ok() != Some(manifest.counts.alerts)
     {
         return Err(StorageError::new("manifest_counts_mismatch", 6));
     }
@@ -601,6 +608,7 @@ pub mod linux_storage {
     pub struct LinuxStorage {
         root_fd: OwnedFd,
         run_fds: BTreeMap<String, OwnedFd>,
+        active_lock: Option<OwnedFd>,
     }
 
     impl LinuxStorage {
@@ -623,7 +631,38 @@ pub mod linux_storage {
             Ok(Self {
                 root_fd,
                 run_fds: BTreeMap::new(),
+                active_lock: None,
             })
+        }
+
+        /// Returns the available space for an unprivileged writer on the open output root.
+        pub fn available_bytes(&self) -> Option<u64> {
+            let stats = rustix::fs::fstatvfs(&self.root_fd).ok()?;
+            stats.f_bavail.checked_mul(stats.f_frsize)
+        }
+
+        /// Locks the open output root for one run without creating anything in it.
+        pub fn try_lock_run_root(&self) -> Result<(), StorageError> {
+            // SAFETY: The open root FD stays live until the supervisor finishes.
+            let rc =
+                unsafe { libc::flock(self.root_fd.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                return Err(StorageError::new("busy", 3));
+            }
+            Ok(())
+        }
+
+        /// Starts a run after preflight and retains its active lock through commit or abort.
+        pub fn begin_run(&mut self, name: &str) -> Result<(), StorageError> {
+            let _commit_lock = self.lock_commit()?;
+            self.active_lock = Some(self.try_lock_root_file(&format!(".{name}.active.lock"))?);
+            self.create_run_dir(name)?;
+            self.fsync_parent_root()
+        }
+
+        /// Reports whether this instance successfully opened a newly created run directory.
+        pub fn has_open_run_dir(&self, name: &str) -> bool {
+            self.run_fds.contains_key(name)
         }
 
         /// Acquires an exclusive non-blocking `flock` on `<lock_name>` under `output_root`.
@@ -857,7 +896,11 @@ pub mod linux_storage {
             let Some(dir_fd) = self.run_fds.get(dir) else {
                 return Ok(false);
             };
-            Ok(openat2_raw(dir_fd.as_raw_fd(), "STOP", libc::O_RDONLY, 0).is_ok())
+            match openat2_raw(dir_fd.as_raw_fd(), "STOP", libc::O_PATH, 0) {
+                Ok(_) => Ok(true),
+                Err(e) if e.reason == "missing_run_dir" => Ok(false),
+                Err(e) => Err(e),
+            }
         }
     }
 }

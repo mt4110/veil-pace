@@ -825,7 +825,7 @@ pub mod linux_os {
             extra_fds_absent: Some(true),
             inputs_valid: Some(true),
             output_ready_no_stop: Some(true),
-            free_space_bytes: Some(super::MIN_FREE_SPACE_BYTES),
+            free_space_bytes: None,
             pidfds_and_lineage_ok: Some(pidfds_alive && status.ppid == launcher_pid),
             worker_internal_pid: Some(status.ns_pid_inner),
             distinct_namespaces: Some(distinct_ns),

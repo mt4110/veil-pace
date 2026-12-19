@@ -131,6 +131,18 @@ enum Command {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
+    /// Analyze timing and hypothetical policy decisions for a verified run.
+    Study {
+        /// Existing output run directory name.
+        #[arg(long)]
+        out: String,
+        /// Admin-owned study case TOML, relative to the input root.
+        #[arg(long)]
+        case: PathBuf,
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
     /// Compare 1..=64 base vs candidate verified runs matched by seed.
     Compare {
         /// Base run directory name(s).
@@ -267,6 +279,7 @@ fn main() -> ExitCode {
         ),
         Command::Stop { out, format } => handle_stop(&out, format),
         Command::Verify { out, format } => handle_verify(&out, format),
+        Command::Study { out, case, format } => handle_study(&out, &case, format),
         Command::Compare {
             base,
             candidate,
@@ -504,6 +517,7 @@ fn handle_doctor(format: OutputFormat) -> ExitCode {
 fn handle_doctor(format: OutputFormat) -> ExitCode {
     use pace_core::schema::{LabV1, NormalizedInput, SensorsV1, parse_scenario_toml};
     use veil_pace::guard::linux_os::load_install_record;
+    use veil_pace::storage::linux_storage::LinuxStorage;
     use veil_pace::supervisor::linux_runner::execute_isolated;
 
     let (install, _) = match load_install_record() {
@@ -534,7 +548,11 @@ fn handle_doctor(format: OutputFormat) -> ExitCode {
         scenario,
         sensors: SensorsV1::default(),
     };
-    match execute_isolated(&install, &input, Profile::Human, 7, true, None) {
+    let mut storage = match LinuxStorage::open_root(std::path::Path::new(&install.output_root)) {
+        Ok(s) => s,
+        Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+    };
+    match execute_isolated(&install, &input, Profile::Human, 7, &mut storage, None) {
         Ok(_) => {
             let checks = vec!["P1", "P2", "P3", "P4", "P5", "P6"];
             match format {
@@ -597,13 +615,15 @@ fn handle_run(
         use pace_core::evidence::{BuildInfoV1, TimingInfoV1};
         use std::path::Path;
         use veil_pace::guard::linux_os::load_install_record;
-        use veil_pace::input::resolve_relative_input_path;
+        use veil_pace::input::read_rooted_input;
         use veil_pace::storage::{
-            StorageBackend, linux_storage::LinuxStorage, prepare_artifacts_for_commit,
-            write_partial_marker,
+            linux_storage::LinuxStorage, prepare_artifacts_for_commit, write_partial_marker,
         };
-        use veil_pace::supervisor::linux_runner::execute_isolated;
+        use veil_pace::supervisor::{install_run_signal_handlers, linux_runner::execute_isolated};
 
+        if install_run_signal_handlers().is_err() {
+            return emit_error(format, 3, "signal_setup_failed", DiagDetails::default());
+        }
         let (install, _) = match load_install_record() {
             Ok(v) => v,
             Err(e) => {
@@ -619,33 +639,15 @@ fn handle_run(
             }
         };
         let in_root = Path::new(&install.input_root);
-        let s_path = match resolve_relative_input_path(in_root, scenario) {
-            Ok(p) => p,
-            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
-        };
-        let l_path = match lab
-            .map(|p| resolve_relative_input_path(in_root, p))
-            .transpose()
-        {
-            Ok(p) => p,
-            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
-        };
-        let se_path = match sensors
-            .map(|p| resolve_relative_input_path(in_root, p))
-            .transpose()
-        {
-            Ok(p) => p,
-            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
-        };
-        let s_bytes = match read_bounded_input(&s_path) {
+        let s_bytes = match read_rooted_input(in_root, scenario) {
             Ok(b) => b,
             Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
         };
-        let l_bytes = match l_path.as_deref().map(read_bounded_input).transpose() {
+        let l_bytes = match lab.map(|p| read_rooted_input(in_root, p)).transpose() {
             Ok(b) => b,
             Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
         };
-        let se_bytes = match se_path.as_deref().map(read_bounded_input).transpose() {
+        let se_bytes = match sensors.map(|p| read_rooted_input(in_root, p)).transpose() {
             Ok(b) => b,
             Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
         };
@@ -659,36 +661,22 @@ fn handle_run(
             Ok(s) => s,
             Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
         };
-        let _run_lock = match storage.try_lock_root_file(".run.lock") {
-            Ok(l) => l,
-            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
-        };
-        let active_name = format!(".{out}.active.lock");
-        let _active_lock = match storage.try_lock_root_file(&active_name) {
-            Ok(l) => l,
-            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
-        };
-        if let Err(e) = storage
-            .create_run_dir(out)
-            .and_then(|()| storage.fsync_parent_root())
-        {
-            return emit_error(format, e.exit_code, e.reason, DiagDetails::default());
-        }
 
         let started_utc = utc_now_iso8601();
-        let out_dir_path = Path::new(&install.output_root).join(out);
         let run_out = match execute_isolated(
             &install,
             &normalized,
             profile,
             seed,
-            false,
-            Some(&out_dir_path),
+            &mut storage,
+            Some(out),
         ) {
             Ok(Some(res)) => res,
             Ok(None) => return emit_error(format, 5, "missing_run_output", DiagDetails::default()),
             Err(e) => {
-                let _ = write_partial_marker(&mut storage, out, e.reason, 0, 0);
+                if storage.has_open_run_dir(out) {
+                    let _ = write_partial_marker(&mut storage, out, e.reason, 0, 0);
+                }
                 return emit_error(
                     format,
                     e.exit_code,
@@ -731,20 +719,17 @@ fn handle_run(
         ) {
             Ok(a) => a,
             Err(e) => {
-                let _ = write_partial_marker(
-                    &mut storage,
-                    out,
-                    e.reason,
-                    run_out.truth.len() as u32,
-                    run_out.alerts.len() as u32,
-                );
+                let _ = write_partial_marker(&mut storage, out, e.reason, 0, 0);
                 return emit_error(format, e.exit_code, e.reason, DiagDetails::default());
             }
         };
 
         let _commit_lock = match storage.lock_commit() {
             Ok(l) => l,
-            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+            Err(e) => {
+                let _ = write_partial_marker(&mut storage, out, e.reason, 0, 0);
+                return emit_error(format, e.exit_code, e.reason, DiagDetails::default());
+            }
         };
         if let Err(e) = commit_already_created_dir(&mut storage, out, &artifacts) {
             return emit_error(format, e.exit_code, e.reason, DiagDetails::default());
@@ -768,8 +753,23 @@ fn commit_already_created_dir<S: veil_pace::storage::StorageBackend>(
     dir: &str,
     artifacts: &veil_pace::storage::PreparedArtifacts,
 ) -> Result<(), veil_pace::storage::StorageError> {
-    if storage.has_stop_file(dir)? {
-        return Err(veil_pace::storage::StorageError::new("cancelled", 130));
+    use veil_pace::storage::{StorageError, write_partial_marker};
+    use veil_pace::supervisor::{StopTrigger, pending_signal_trigger};
+
+    fn check_stop<S: veil_pace::storage::StorageBackend>(
+        storage: &S,
+        dir: &str,
+    ) -> Result<(), StorageError> {
+        match (pending_signal_trigger(), storage.has_stop_file(dir)?) {
+            (Some(StopTrigger::SigTerm), _) => Err(StorageError::new("terminated", 143)),
+            (Some(_), _) | (None, true) => Err(StorageError::new("cancelled", 130)),
+            (None, false) => Ok(()),
+        }
+    }
+
+    if let Err(e) = check_stop(storage, dir) {
+        let _ = write_partial_marker(storage, dir, e.reason, 0, 0);
+        return Err(e);
     }
     storage.write_and_sync_file(dir, "truth.jsonl", &artifacts.truth_jsonl)?;
     storage.write_and_sync_file(dir, "alerts.jsonl", &artifacts.alerts_jsonl)?;
@@ -778,8 +778,23 @@ fn commit_already_created_dir<S: veil_pace::storage::StorageBackend>(
     storage.write_and_sync_file(dir, "manifest.json", &artifacts.manifest_json)?;
     storage.write_and_sync_file(dir, "COMPLETE.pending", &artifacts.complete_marker)?;
     storage.fsync_run_dir(dir)?;
-    if storage.has_stop_file(dir)? {
-        return Err(veil_pace::storage::StorageError::new("cancelled", 130));
+    if let Err(e) = check_stop(storage, dir) {
+        let _ = write_partial_marker(
+            storage,
+            dir,
+            e.reason,
+            artifacts
+                .truth_jsonl
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count() as u32,
+            artifacts
+                .alerts_jsonl
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count() as u32,
+        );
+        return Err(e);
     }
     storage.rename_noreplace_complete(dir)?;
     storage.fsync_run_dir_post_commit(dir)?;
@@ -957,6 +972,56 @@ fn handle_verify(out: &str, format: OutputFormat) -> ExitCode {
                 },
             ),
         }
+    }
+}
+
+fn handle_study(out: &str, case: &std::path::Path, format: OutputFormat) -> ExitCode {
+    if let Err(error) = veil_pace::study::validate_arguments(out, case) {
+        return emit_error(
+            format,
+            error.exit_code,
+            error.reason,
+            DiagDetails::default(),
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        emit_error(format, 3, "unsupported_os", DiagDetails::default())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Write as _;
+        let rendered =
+            match veil_pace::study::render(out, case, matches!(format, OutputFormat::Json)) {
+                Ok(rendered) => rendered,
+                Err(error) => {
+                    return emit_error(
+                        format,
+                        error.exit_code,
+                        error.reason,
+                        DiagDetails {
+                            stream: error.stream,
+                            index: error.index,
+                            field: error.field,
+                            ..DiagDetails::default()
+                        },
+                    );
+                }
+            };
+        let mut output = std::io::stdout().lock();
+        if output
+            .write_all(rendered.as_bytes())
+            .and_then(|()| output.flush())
+            .is_err()
+        {
+            return emit_error(
+                format,
+                5,
+                "study_output_write_failed",
+                DiagDetails::default(),
+            );
+        }
+        ExitCode::SUCCESS
     }
 }
 

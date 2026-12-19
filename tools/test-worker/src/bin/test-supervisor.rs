@@ -42,10 +42,9 @@ struct Cli {
 mod linux_sup {
     use std::fs::File;
     use std::io::{BufRead, BufReader, Write};
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-    use std::os::unix::process::CommandExt;
+    use std::os::fd::{FromRawFd, OwnedFd, RawFd};
     use std::path::Path;
-    use std::process::{Command, ExitCode, Stdio};
+    use std::process::ExitCode;
 
     use pace_core::clock::{TruthV1, build_run_plan};
     use pace_core::evidence::{CollectionState, OrderEntry, OrderKind, compute_order_sha256};
@@ -58,10 +57,11 @@ mod linux_sup {
     use serde::{Deserialize, Serialize};
     use sha2::{Digest, Sha256};
     use veil_pace::guard::{
-        InstallV1, build_bwrap_args, install_supervisor_seccomp,
+        InstallV1, install_supervisor_seccomp,
         linux_os::{collect_worker_procfs, hash_regular_file},
         parse_install_v1,
     };
+    use veil_pace::launcher::spawn_launcher;
     use veil_pace::storage::{StorageBackend, linux_storage::LinuxStorage};
     use veil_pace::supervisor::{
         BootClock, WatchdogDecision, WatchdogState, linux_runner::BootTimeClock,
@@ -182,56 +182,25 @@ mod linux_sup {
         let Ok(worker_file) = File::open(&test_worker) else {
             return ExitCode::from(3);
         };
-        let worker_fd = worker_file.as_raw_fd();
         let Ok((status_r, status_w)) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
         else {
             return ExitCode::from(3);
         };
-        let status_w_raw = status_w.as_raw_fd();
-        let bwrap_args = build_bwrap_args(worker_fd, status_w_raw);
-        let mut cmd = Command::new(&install.launcher);
-        cmd.args(&bwrap_args)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        // SAFETY: Clears FD_CLOEXEC only for explicit worker/status FDs.
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::fcntl(worker_fd, libc::F_SETFD, 0) != 0
-                    || libc::fcntl(status_w_raw, libc::F_SETFD, 0) != 0
-                {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-
-        let Ok(mut child) = cmd.spawn() else {
+        // SAFETY: The installed Linux fixture runs this supervisor single-threaded
+        // with the lab launcher and a dedicated test worker and status pipe.
+        let Ok(mut child) = (unsafe { spawn_launcher(&install.launcher, worker_file, status_w) })
+        else {
             return ExitCode::from(3);
         };
-        drop(worker_file);
-        drop(status_w);
-
         let launcher_pid = child.id();
-        // SAFETY: Valid pid for `pidfd_open`.
-        let l_fd =
-            unsafe { libc::syscall(libc::SYS_pidfd_open, launcher_pid as libc::pid_t, 0_u32) };
-        if l_fd < 0 {
-            let _ = child.kill();
-            let _ = child.wait();
-            return ExitCode::from(3);
-        }
-        // SAFETY: Fresh owned fd.
-        let launcher_pidfd = unsafe { OwnedFd::from_raw_fd(l_fd as RawFd) };
         if install_supervisor_seccomp().is_err() {
-            let _ = child.kill();
+            child.kill();
             let _ = child.wait();
             return ExitCode::from(3);
         }
 
         if matches!(cli.fault, SyncPointArg::PauseBeforePid) {
-            let _ = child.kill();
+            child.kill();
             let _ = child.wait();
             return ExitCode::from(130);
         }
@@ -252,14 +221,14 @@ mod linux_sup {
             }
         }
         let Some(w_pid) = worker_pid else {
-            let _ = child.kill();
+            child.kill();
             let _ = child.wait();
             return ExitCode::from(3);
         };
         // SAFETY: Valid worker pid for `pidfd_open`.
         let w_fd = unsafe { libc::syscall(libc::SYS_pidfd_open, w_pid as libc::pid_t, 0_u32) };
         if w_fd < 0 {
-            let _ = child.kill();
+            child.kill();
             let _ = child.wait();
             return ExitCode::from(3);
         }
@@ -267,7 +236,7 @@ mod linux_sup {
         let _worker_pidfd = unsafe { OwnedFd::from_raw_fd(w_fd as RawFd) };
 
         if matches!(cli.fault, SyncPointArg::PauseBeforeReady) {
-            let _ = child.kill();
+            child.kill();
             let _ = child.wait();
             return ExitCode::from(130);
         }
@@ -284,17 +253,17 @@ mod linux_sup {
         let mut buf = Vec::with_capacity(8192);
 
         if out_reader.read_until(b'\n', &mut buf).unwrap_or(0) == 0 {
-            let _ = child.kill();
+            child.kill();
             let _ = child.wait();
             return ExitCode::from(4);
         }
         let Ok(raw) = validate_wire_line_syntax(&buf) else {
-            let _ = child.kill();
+            child.kill();
             let _ = child.wait();
             return ExitCode::from(4);
         };
         let Ok(ready_env) = serde_json::from_str::<WireEnvelope<ReadyBody>>(raw) else {
-            let _ = child.kill();
+            child.kill();
             let _ = child.wait();
             return ExitCode::from(4);
         };
@@ -304,7 +273,7 @@ mod linux_sup {
             || !ready_env.body.routes_local_only
             || ready_env.body.probes.iter().any(|p| p != "EPERM")
         {
-            let _ = child.kill();
+            child.kill();
             let _ = child.wait();
             return ExitCode::from(3);
         }
@@ -320,7 +289,7 @@ mod linux_sup {
         )
         .is_err()
         {
-            let _ = child.kill();
+            child.kill();
             let _ = child.wait();
             return ExitCode::from(3);
         }
@@ -403,18 +372,18 @@ mod linux_sup {
                     loop {
                         buf.clear();
                         if out_reader.read_until(b'\n', &mut buf).unwrap_or(0) == 0 {
-                            let _ = child.kill();
+                            child.kill();
                             let _ = child.wait();
                             return ExitCode::from(4);
                         }
                         let Ok(r) = validate_wire_line_syntax(&buf) else {
-                            let _ = child.kill();
+                            child.kill();
                             let _ = child.wait();
                             return ExitCode::from(4);
                         };
                         let Ok(env) = serde_json::from_str::<WireEnvelope<serde_json::Value>>(r)
                         else {
-                            let _ = child.kill();
+                            child.kill();
                             let _ = child.wait();
                             return ExitCode::from(4);
                         };
@@ -434,7 +403,7 @@ mod linux_sup {
                                 });
                                 truth_rows.push(ev);
                                 if matches!(cli.fault, SyncPointArg::PauseAfterFirstEvent) {
-                                    let _ = child.kill();
+                                    child.kill();
                                     let _ = child.wait();
                                     return ExitCode::from(130);
                                 }
@@ -495,7 +464,7 @@ mod linux_sup {
                     };
                     in_seq += 1;
                     if env.body.probes.iter().any(|p| p != "EPERM") {
-                        let _ = child.kill();
+                        child.kill();
                         let _ = child.wait();
                         return ExitCode::from(4);
                     }
@@ -504,7 +473,7 @@ mod linux_sup {
                     }
                 }
                 WatchdogDecision::AbortAndKill { code, .. } => {
-                    let _ = child.kill();
+                    child.kill();
                     let _ = child.wait();
                     return ExitCode::from(code as u8);
                 }
@@ -513,7 +482,7 @@ mod linux_sup {
         }
 
         if matches!(cli.fault, SyncPointArg::PauseBeforeCommit) {
-            let _ = child.kill();
+            child.kill();
             let _ = child.wait();
             return ExitCode::from(130);
         }
@@ -536,7 +505,7 @@ mod linux_sup {
             || done.audit.deliveries[0].received != truth_rows.len() as u32
             || done.audit.deliveries[0].rule != rule_str
         {
-            let _ = child.kill();
+            child.kill();
             let _ = child.wait();
             return ExitCode::from(6);
         }
@@ -575,7 +544,7 @@ mod linux_sup {
         }
         drop(child_in);
         let _ = child.wait();
-        let _ = (launcher_pidfd, plan);
+        let _ = plan;
 
         let cov_num = if matches!(cli.rule, TestRuleArg::Always) {
             2
