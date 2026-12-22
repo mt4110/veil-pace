@@ -1,5 +1,6 @@
 //! Read-only analysis of a previously verified synthetic run.
 
+pub mod budget;
 mod policy;
 #[cfg(test)]
 mod tests;

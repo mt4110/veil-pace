@@ -86,9 +86,9 @@ impl Outcome {
     }
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Origin {
+pub(super) enum Origin {
     Signal,
     Background,
     Mixed,
@@ -139,6 +139,22 @@ pub(super) struct Timing {
 }
 
 impl Timing {
+    pub(super) fn first_decision(&self) -> Option<(u64, &[u32], Origin)> {
+        self.alerts
+            .first()
+            .map(|a| (a.decision_ms, a.evidence.as_slice(), a.origin))
+    }
+
+    pub(super) fn no_trigger(&self) -> &'static str {
+        if self.target_events == 0 {
+            "source_absent"
+        } else if self.pending_at_end > 0 {
+            "pending"
+        } else {
+            "no_match"
+        }
+    }
+
     pub(super) fn evidence(&self) -> impl Iterator<Item = (u64, &[u32])> {
         self.alerts
             .iter()
@@ -538,6 +554,20 @@ fn checked_scans(
     Ok((actual, expected))
 }
 
+pub(super) fn control_groups(
+    rows: &[Observation],
+    rule: TimingRule,
+    width: u32,
+    delivery: u32,
+    horizon: u64,
+) -> Check<impl Iterator<Item = (u32, u32, u64)>> {
+    Ok(checked_scans(rows, rule, width, delivery, horizon)?
+        .0
+        .findings
+        .into_iter()
+        .map(|f| (f.first_eid, f.last_eid, f.arrival_ms)))
+}
+
 pub(super) fn background_count(
     rows: &[Observation],
     rule: TimingRule,
@@ -667,6 +697,11 @@ mod tests {
         for rule in TimingRule::ALL {
             for delivery in [0, 1, 3] {
                 let (scan, _) = checked_scans(&rows, rule, 2, delivery, 8)?;
+                if delivery == 0 {
+                    for finding in &scan.findings {
+                        super::super::budget::tests::verify_ordering(finding.decision_ms)?;
+                    }
+                }
                 let mut interleaved = rows.clone();
                 interleaved.extend([0, 4, 7].map(|t_ms| Observation {
                     eid: 0,

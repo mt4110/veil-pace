@@ -389,3 +389,283 @@ fn offline_input_is_rooted_and_requires_unique_regular_files() -> Result<(), Box
     }
     Ok(())
 }
+
+#[test]
+fn dry_run_is_standalone_and_reports_seed_seven_deadlines() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let invoke = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_veil-pace"))
+            .env_clear()
+            .current_dir(dir.path())
+            .arg("dry-run")
+            .args(args)
+            .output()
+    };
+    let sample = invoke(&["--format", "json"])?;
+    assert_eq!(sample.status.code(), Some(0));
+    assert_eq!(sample.stdout, invoke(&["--format", "json"])?.stdout);
+    let report: serde_json::Value = serde_json::from_slice(&sample.stdout)?;
+    assert_eq!(report["data"]["semantics"], "synthetic_plan_budget");
+    assert_eq!(
+        report["data"]["source"]["plan_sha256"][0],
+        "e8d6a55f121bb5c35762ce07694ecf2cbd702b888f51b60540f37c590098e187"
+    );
+    assert!(report["data"]["source"]["manifest_sha256"].is_null());
+    assert_eq!(report["data"]["rows"].as_array().ok_or("rows")?.len(), 10);
+    for (src, (rule, decision, arrival, created, job)) in [
+        ("touch", 1292, 1792, 13, 213),
+        ("count3", 1709, 2209, -404, -204),
+        ("gap2", 1492, 1992, -187, 13),
+        ("fixed", 2492, 2992, -1187, -987),
+        ("quiet", 2709, 3209, -1404, -1204),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (op, deadline, slack, kind) in
+            [(0, 1905, created, "created"), (1, 2105, job, "job_start")]
+        {
+            let row = &report["data"]["rows"][src * 2 + op];
+            assert_eq!(row["rule"], rule);
+            assert_eq!(row["operation"], kind);
+            let detail = &row["detail"];
+            assert_eq!(detail["decision_ms"], decision);
+            assert_eq!(detail["arrival_ms"], arrival);
+            assert_eq!(detail["effective_ms"], arrival + 100);
+            assert_eq!(detail["requested_ms"], deadline);
+            assert_eq!(detail["effect_slack_ms"], slack);
+        }
+    }
+    let text = String::from_utf8(invoke(&[])?.stdout)?;
+    for fragment in [
+        "virtual ms",
+        "Ties do not win",
+        "no normal auth failures",
+        "--controls",
+    ] {
+        assert!(text.contains(fragment));
+    }
+    assert!(dir.path().read_dir()?.next().is_none());
+
+    let cases = [
+        ("112", 1, "early", 0),
+        ("113", 0, "tie", 6),
+        ("114", -1, "late", 6),
+    ];
+    for (response, slack, outcome, code) in cases {
+        let sample = invoke(&["--response-ms", response, "--format", "json"])?;
+        let report: serde_json::Value = serde_json::from_slice(&sample.stdout)?;
+        let row = &report["data"]["rows"][5];
+        assert_eq!(row["detail"]["notification_slack_ms"], 113);
+        assert_eq!(row["detail"]["effect_slack_ms"], slack);
+        assert_eq!(row["effect"][outcome], 1);
+        let gated = invoke(&["--response-ms", response, "--require", "gap2"])?;
+        assert_eq!(gated.status.code(), Some(code));
+        assert_eq!(gated.stdout.is_empty(), code != 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn dry_run_controls_and_argument_failures() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let bin = env!("CARGO_BIN_EXE_veil-pace");
+    let invoke = |args: &[&str]| {
+        std::process::Command::new(bin)
+            .current_dir(dir.path())
+            .arg("dry-run")
+            .args(args)
+            .output()
+    };
+    let ctrl = invoke(&["--controls", "--format", "json"])?;
+    let report: serde_json::Value = serde_json::from_slice(&ctrl.stdout)?;
+    let data = &report["data"];
+    assert_eq!(data["semantics"], "synthetic_controls");
+    assert_eq!(data["comparisons"].as_array().ok_or("controls")?.len(), 64);
+    assert_eq!(data["shared_queue"][0]["target_slack_ms"], 13);
+    assert_eq!(data["shared_queue"][1]["target_slack_ms"], -45);
+    assert_eq!(data["shared_queue"][1]["target"]["wait_ms"], 58);
+    assert_eq!(data["shared_queue"][2]["target_slack_ms"], -145);
+    assert!(data["shared_queue"][3]["target_slack_ms"].is_null());
+    assert_eq!(data["shared_queue"][3]["queue"]["queue_full"], 1);
+    for args in [
+        &["--out", "output"][..],
+        &["--controls", "--seed", "7"],
+        &["--latencies", "samples.toml", "--delivery-ms", "500"],
+        &["--latencies", "samples.toml", "--response-ms", "100"],
+        &["--runs", "301"],
+        &["--runs", "0"],
+        &["--seed", "4294967295", "--runs", "2"],
+        &["--window-ms", "3600001"],
+        &["--response-ms", "60001"],
+        &["--goal-pct", "0"],
+        &["--seed", "+7"],
+        &["--seed", "1e1"],
+        &["--seed", "-1"],
+    ] {
+        let out = invoke(args)?;
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty());
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let out = std::process::Command::new(bin)
+            .args([
+                "study",
+                "--out",
+                "sample",
+                "--case",
+                "case.toml",
+                "--budget",
+                "--format",
+                "json",
+            ])
+            .output()?;
+        assert_eq!(out.status.code(), Some(3));
+        assert!(out.stdout.is_empty());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn dry_run_file_inputs_keep_missing_outcomes_and_reject_unsafe_paths()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{fs, os::unix::fs::symlink};
+    let dir = tempfile::tempdir()?;
+    let bin = env!("CARGO_BIN_EXE_veil-pace");
+    let invoke = |args: &[&str]| {
+        std::process::Command::new(bin)
+            .current_dir(dir.path())
+            .args(["dry-run", "--format", "json"])
+            .args(args)
+            .output()
+    };
+    let write = |path, bytes: &str| fs::write(dir.path().join(path), bytes);
+    write(
+        "samples.toml",
+        "schema_version=1\npairs_ms=[[400,50],[500,150]]\nunconfirmed_delivery_ms=[450]\nundelivered=1\n",
+    )?;
+    let output = invoke(&["--latencies", "samples.toml"])?;
+    assert_eq!(output.status.code(), Some(0));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    let row = &report["data"]["rows"][5];
+    assert_eq!(row["trials"], 4);
+    assert_eq!(row["notification"]["early"], 3);
+    for k in ["early", "late", "unconfirmed", "undelivered"] {
+        assert_eq!(row["effect"][k], 1);
+    }
+    assert_eq!(row["goal"]["early_share"], 0.25);
+    assert_eq!(row["budget_state"], "not_fixed");
+    assert!(row["detail"].is_null());
+    assert_eq!(
+        invoke(&[
+            "--latencies",
+            "samples.toml",
+            "--goal-pct",
+            "50",
+            "--require",
+            "gap2"
+        ])?
+        .status
+        .code(),
+        Some(6)
+    );
+
+    write(
+        "boundary.toml",
+        include_str!("../../../examples/boundary.toml"),
+    )?;
+    let result = invoke(&["boundary.toml", "--require", "gap2"])?;
+    let diag: serde_json::Value = serde_json::from_slice(&result.stderr)?;
+    assert_eq!(result.status.code(), Some(6));
+    assert_eq!(diag["reason"], "budget_goal_not_applicable");
+    assert!(result.stdout.is_empty());
+    write("secret.toml", "untrusted_marker = 1")?;
+    write("large.toml", &"X".repeat(16 * 1024 + 1))?;
+    symlink("samples.toml", dir.path().join("symbolic.toml"))?;
+    fs::hard_link(
+        dir.path().join("samples.toml"),
+        dir.path().join("hard.toml"),
+    )?;
+    assert!(
+        Command::new("mkfifo")
+            .arg(dir.path().join("fifo.toml"))
+            .status()?
+            .success()
+    );
+    for name in [
+        "secret.toml",
+        "large.toml",
+        "symbolic.toml",
+        "hard.toml",
+        "fifo.toml",
+        "../samples.toml",
+    ] {
+        let out = invoke(&["--latencies", name])?;
+        assert_eq!(out.status.code(), Some(2), "{name}");
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8(out.stderr)?.contains("untrusted_marker"));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn dry_run_reports_a_closed_output_pipe() -> Result<(), Box<dyn Error>> {
+    let (reader, writer) = rustix::pipe::pipe()?;
+    drop(reader);
+    let result = Command::new(env!("CARGO_BIN_EXE_veil-pace"))
+        .args(["dry-run", "--format", "json"])
+        .stdout(std::process::Stdio::from(writer))
+        .output()?;
+    assert_eq!(result.status.code(), Some(5));
+    let diagnostic: serde_json::Value = serde_json::from_slice(&result.stderr)?;
+    assert_eq!(diagnostic["reason"], "budget_output_write_failed");
+    Ok(())
+}
+
+#[test]
+fn study_errors_keep_codes_and_explain_the_fix() -> Result<(), Box<dyn Error>> {
+    let bin = env!("CARGO_BIN_EXE_veil-pace");
+    let missing = Command::new(bin).arg("study").output()?;
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(missing.stdout.is_empty());
+    let message = String::from_utf8(missing.stderr)?;
+    let mut lines = message.lines();
+    assert_eq!(lines.next(), Some("invalid_arguments"));
+    let hint = lines.next().ok_or("missing argument hint")?;
+    assert!(hint.contains("--out") && hint.contains("--case") && hint.contains("study --help"));
+    assert!(lines.next().is_none());
+
+    let secret = "/untrusted-case-marker.toml";
+    for format in ["text", "json"] {
+        let absolute = Command::new(bin)
+            .args([
+                "study", "--out", "sample", "--case", secret, "--format", format,
+            ])
+            .output()?;
+        assert_eq!(absolute.status.code(), Some(2));
+        assert!(absolute.stdout.is_empty());
+        let message = String::from_utf8(absolute.stderr)?;
+        assert!(!message.contains(secret));
+        if format == "json" {
+            let diag: serde_json::Value = serde_json::from_str(&message)?;
+            assert_eq!(diag["reason"], "absolute_input_forbidden");
+            assert_eq!(diag["code"], 2);
+            let hint = diag["hint"].as_str().ok_or("missing JSON hint")?;
+            assert!(hint.contains("--case") && hint.contains("lab input root"));
+        } else {
+            let mut lines = message.lines();
+            assert_eq!(lines.next(), Some("absolute_input_forbidden"));
+            assert!(
+                lines
+                    .next()
+                    .is_some_and(|hint| hint.contains("--case") && hint.contains("lab input root"))
+            );
+            assert!(lines.next().is_none());
+        }
+    }
+    Ok(())
+}

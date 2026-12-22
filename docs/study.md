@@ -23,7 +23,7 @@ windows_ms = [1000, 2000]
 response_ms = [0, 100, 250, 500]
 
 [build]
-version = "0.2.0"
+version = "0.3.1"
 arch = "x86_64"
 cli_sha256 = "<recording deployment CLI hash>"
 worker_sha256 = "<recording deployment worker hash>"
@@ -49,7 +49,13 @@ veil-pace study --out overnight-ai-burst --case overnight-b7.toml
 veil-pace study --out overnight-ai-burst --case overnight-b7.toml --format json
 ```
 
+`--out` takes the recorded run name. `--case` takes a path relative to the configured Linux lab input root. Argument diagnostics keep the reason and exit code. Text diagnostics can add one line of guidance and structured diagnostics can include a `hint` field.
+
 Study verifies and reads the completed run as one snapshot. It checks that its six files are unique regular files owned by the dedicated UID with mode `0600`. The run and output directories have mode `0700`. The command writes reports to stdout. Exit 2 indicates invalid arguments or case syntax, 3 an unsupported environment or deployment/identity rejection, 5 an I/O error, and 6 a rejected run, comparison, or assertion.
+
+Add `--budget` to compare response timing at the first account creation and job start in the verified trace. The original case checks and assertion still apply. The opt-in JSON uses `semantics: "verified_trace_budget"` and reports one row per source, operation, window and response delay. The `touch` source has no window. An unmodified `study` invocation keeps its existing output. See [dry-run and budget reports](dry-run.md).
+
+To compare the two modes, use the same scenario, lab settings, profile, seed, window, delivery delay, and response delay. `dry-run` uses the default sensors apart from its modeled delivery delay. Use the default sensor configuration in the lab for this comparison. Compare the operation rows and the plan hash. The verified report also records the manifest and case identities.
 
 ## Read the timing report
 

@@ -486,3 +486,67 @@ fn case_validation_with_optional_fields_and_limits() -> Result<(), Box<dyn Error
     assert!(StudyCase::parse(serialize(&case)?.as_bytes()).is_err());
     Ok(())
 }
+
+#[test]
+fn verified_budget_uses_the_validated_study_and_disables_touch() -> Result<(), Box<dyn Error>> {
+    let mut sensors = SensorsV1::default();
+    sensors.touch.enabled = false;
+    let run = synthetic_run(
+        OVERNIGHT,
+        parse_lab_toml(DAY)?,
+        Profile::AiBurst,
+        7,
+        sensors,
+    )?;
+    let mut case = case_for(&run);
+    case.windows_ms = vec![1000, 2000];
+    case.response_ms = vec![112, 113, 114];
+    let value = serde_json::to_value(budget::verified_report(&run, &case, "manifest", "test")?)?;
+    assert_eq!(value["semantics"], "verified_trace_budget");
+    let rows = value["rows"].as_array().ok_or("budget rows")?;
+    assert_eq!(rows.len(), 54);
+    for row in &rows[..6] {
+        assert_eq!(row["rule"], "touch");
+        assert!(row["window_ms"].is_null());
+        assert_eq!(row["budget_state"], "disabled");
+        assert_eq!(row["trials"], 0);
+    }
+    for (r, slack) in [(112, 1), (113, 0), (114, -1)] {
+        let row = rows
+            .iter()
+            .find(|row| {
+                row["rule"] == "gap2"
+                    && row["window_ms"] == 1000
+                    && row["response_ms"] == r
+                    && row["operation"] == "job_start"
+            })
+            .ok_or("gap2 job")?;
+        assert_eq!(row["detail"]["effect_slack_ms"], slack);
+    }
+    case.expect = Some(Expectation {
+        rule: TimingRule::Gap2,
+        window_ms: 1000,
+        outcome: Outcome::Late,
+        ttd_ms: Some(500),
+        background_alerts: 24,
+    });
+    assert!(matches!(
+        budget::verified_report(&run, &case, "manifest", "test"),
+        Err("study_expectation_mismatch")
+    ));
+    case.expect = None;
+    case.windows_ms = vec![1, 2, 3, 4, 5, 6, 1000, 3_600_000];
+    case.response_ms = vec![0, 112, 113, 114, 115, 200, 1000, 60_000];
+    let full = serde_json::to_value(budget::verified_report(&run, &case, "manifest", "test")?)?;
+    assert_eq!(
+        full["rows"].as_array().ok_or("full budget rows")?.len(),
+        528
+    );
+    assert!(canonical_json_line(&full)?.len() < 2 * 1024 * 1024);
+    case.expected_manifest_sha256 = Some("a".repeat(64));
+    assert!(matches!(
+        budget::verified_report(&run, &case, "manifest", "test"),
+        Err("study_manifest_mismatch")
+    ));
+    Ok(())
+}
