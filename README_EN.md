@@ -4,6 +4,9 @@
 
 **Same sequence of events, different pace. Does the alert arrive before the next stage begins?**
 
+- **See the results first.** Open the [comparison table](docs/sample-output.md) or the [JSON output](docs/dry-run-sample.json) in a browser.
+- **Measure it on Linux.** Build the CLI and worker [from source](https://github.com/mt4110/veil-pace/releases) and follow the [isolated lab setup](docs/lab.md). An administrator provisions the lab once. Its dedicated user can then repeat the comparisons.
+
 > This is not an offensive tool. It is an isolated synthetic lab instrument for measuring how detection latency and time-window rules respond when the exact same event sequence runs at different intervals.
 >
 > Only fixed synthetic data and in-memory finite-state stubs are used. Run it only in an isolated Linux environment you own and control. Do not bring real destinations, credentials, or production logs, and abort immediately if any isolation check fails.
@@ -11,6 +14,24 @@
 > Comparisons measure how this lab and its built-in rules react to identical ordered outcomes across different virtual time intervals. All timestamps are virtual-clock milliseconds; results do not model real human or AI distributions, real-world detection rates, product rankings, or containment success.
 
 ---
+
+## Try a response timing comparison offline
+
+From the repository root, with Rust 1.95.0 and the dependencies already cached:
+
+```sh
+cargo run --release --locked --offline -p veil-pace -- dry-run
+```
+
+The built-in synthetic plan runs on macOS as well as Linux. In the default example, the `gap2` notification arrives 113 virtual milliseconds before the job starts. A modeled 100 ms response leaves 13 ms to spare for the job and arrives 187 ms after the account creation request.
+
+```sh
+./target/release/veil-pace dry-run --response-ms 113
+./target/release/veil-pace dry-run --controls
+./target/release/veil-pace dry-run --latencies examples/latencies.toml --format json
+```
+
+The controls show routine retries, queue saturation, and hypothetical denials of legitimate requests. See the [dry-run guide](docs/dry-run.md).
 
 ## Compare timing rules in v0.2.0
 
@@ -42,7 +63,7 @@ Below are the **design-calculated expected values** for `examples/boundary.toml`
 
 ## Lab Setup and Verified Environments
 
-- **Runtime requirement**: `run`, `doctor`, `stop`, `verify`, `compare`, and `study` execution is **Linux-only** (Linux 6.6+, non-setuid `bubblewrap` 0.11.0, user namespaces, pidfd, seccomp filter, procfs, IPv6 route checks). On macOS or other hosts, only `lint`, `plan`, pure unit tests (`U`), and reading already-exported JSON/Markdown are supported.
+- **Runtime requirement**: `run`, `doctor`, `stop`, `verify`, `compare`, and `study` execution is **Linux-only** (Linux 6.6+, non-setuid `bubblewrap` 0.11.0, user namespaces, pidfd, seccomp filter, procfs, IPv6 route checks). On macOS, use `lint`, `plan`, `dry-run`, pure unit tests (`U`), or view exported JSON and Markdown.
 - **Verification status**: Pure unit/contract tests (`U`, 10 targets) and `xtask` policy/audit tests (4 targets) pass on macOS arm64, and the full **Linux `x86_64` isolated lab suite (`L` 6 items + `T` 3 items) passes** on Ubuntu 26.04.1 LTS (Linux 7.0.0, `bubblewrap 0.11.1`). Static `aarch64-unknown-linux-musl` binaries cross-compile cleanly, while `aarch64` Linux hardware execution remains unexecuted; see [docs/lab.md](docs/lab.md) and [docs/verification.md](docs/verification.md).
 
 ## Preview the Timeline (Runs Offline Anywhere)

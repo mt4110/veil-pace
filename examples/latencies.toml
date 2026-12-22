@@ -1,0 +1,4 @@
+schema_version = 1
+pairs_ms = [[400, 50], [500, 150]]
+unconfirmed_delivery_ms = [450]
+undelivered = 1

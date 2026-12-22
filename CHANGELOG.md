@@ -4,6 +4,23 @@ All notable changes to `veil-pace` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.1]
+
+### Added
+
+- `dry-run` compares first notification and response deadlines for two operations on a built-in or user-selected synthetic plan. It supports paired delays, explicit missing outcomes, and a CI goal check.
+- `dry-run --controls` exercises ordinary authentication failures and a shared response queue with fixed synthetic data.
+- `study --budget` applies the response comparison after verifying an existing Linux replay and its case.
+
+### Changed
+
+- The README links to a browser-readable comparison and sample JSON, and explains how to build and provision the Linux lab from source.
+- Argument diagnostics offer a correction for common invocation and relative-path errors. Reason identifiers and exit codes are unchanged. JSON diagnostics can include an optional `hint`.
+
+### Compatibility
+
+- The v1 replay, evidence, and default `study` output formats are unchanged. `study --budget` is opt-in. A deployment must pin the actual CLI, worker, launcher, and lockfile hashes.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

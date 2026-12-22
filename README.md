@@ -4,6 +4,9 @@
 
 **同じ出来事を、違う間隔で。検知の知らせは、次の段階に間に合うか。**
 
+- **[まず結果を見る](docs/sample-output.md)**　インストールせずに比較表と [JSON出力](docs/dry-run-sample.json) を開けます。
+- **[Linuxで自分で測る](#linuxで自分で測る)**　ソースからビルドします。初回は管理者による隔離ラボの配備が必要です。配備後は同じ手順で比較を繰り返せます。
+
 > これは攻撃ツールではない。自分で用意した閉じたラボの中で、検知の仕組みがどのペースの侵入に気づけるかを測る道具である。
 >
 > 使うのは合成データと固定スタブだけです。ご自身が管理し、実験を許可された隔離環境で使ってください。実際の宛先、認証情報、実ログを持ち込まず、隔離の検査に失敗したら実行を中止してください。
@@ -11,6 +14,24 @@
 > 比較するのは、同じ順序・同じ結果の出来事を異なる間隔で流したときの、このラボとルールの反応です。表示する時間は仮想時計上の値です。実際の人間や AI、報告された事件を再現するものではありません。実環境の検知率、製品の優劣、封じ込めの成功を示す結果としては使えません。
 
 ---
+
+## ラボ準備なしで対処の余裕を試す
+
+リポジトリ直下で実行します。組込みの合成計画を使うので、macOS でも管理者設定なしで試せます。初回は Rust 1.95.0 と Cargo の依存キャッシュを用意してください。
+
+```sh
+cargo run --release --locked --offline -p veil-pace -- dry-run
+```
+
+既定の例では、2件窓 `gap2` の通知はジョブ開始の113 ms前に届きます。反映を100 msと仮定すると余裕は13 msです。同じ条件のアカウント作成には187 ms遅れます。すべて仮想時刻です。
+
+```sh
+./target/release/veil-pace dry-run --response-ms 113
+./target/release/veil-pace dry-run --controls
+./target/release/veil-pace dry-run --latencies examples/latencies.toml --format json
+```
+
+`--controls` は正常な再試行、通知の集中、仮の誤拒否を確認できます。[使い方と終了値](docs/dry-run.md)
 
 ## v0.2.0 で検知のタイミングを比較する
 
@@ -42,22 +63,30 @@ Linux の隔離ラボで確定した1走を、`study` で4種類の検知方式�
 
 ## ラボの準備・対応環境
 
-- **実行環境**: `run` / `doctor` / `stop` / `verify` / `compare` / `study` の実再生・実検査は **Linux 専用**（Linux 6.6 系以降推奨、非 setuid `bubblewrap` 0.11.0、user namespace、pidfd、seccomp filter、procfs、IPv6 経路検査が必要）。macOS 等の他 OS では `lint` / `plan` の純粋計算、U 単体試験、出力済み JSON/Markdown の閲覧のみ実行できます。
+- **実行環境**: `run` / `doctor` / `stop` / `verify` / `compare` / `study` の実再生・実検査は **Linux 専用**（Linux 6.6 系以降推奨、非 setuid `bubblewrap` 0.11.0、user namespace、pidfd、seccomp filter、procfs、IPv6 経路検査が必要）。macOS では `lint`、`plan`、`dry-run`、U 単体試験、出力済み JSON/Markdown の閲覧が可能です。
 - **配備・確認状況**: 純粋検査（U 10 ターゲット）および `xtask`（4 ターゲット）に加え、隔離 Linux `x86_64` ラボ（Ubuntu 26.04.1 LTS / Linux 7.0.0 / `bubblewrap 0.11.1`）で **L（6項目）・T（3項目）すべて合格** しています（[docs/verification.md](docs/verification.md)）。`aarch64-unknown-linux-musl` 版は静的クロスコンパイルのみ確認済みであり、`aarch64` Linux 実機での追試は未実施です（[docs/lab.md](docs/lab.md)）。
 
 ## まず時刻表を見る（非 Linux でも実行可能）
 
 ```sh
-veil-pace lint examples/boundary.toml
-veil-pace plan examples/boundary.toml --profile human --seed 7
-veil-pace plan examples/boundary.toml --profile ai_burst --seed 7
+cargo run --locked -p veil-pace -- lint examples/boundary.toml
+cargo run --locked -p veil-pace -- plan examples/boundary.toml --profile human --seed 7
+cargo run --locked -p veil-pace -- plan examples/boundary.toml --profile ai_burst --seed 7
 ```
 
 - `lint` は構文・字句・依存関係を検証し、`plan` はコンテナを起動せず仮想時刻表と `plan_sha256` を計算します。
 
-## 隔離を確認して2走を比べる（隔離 Linux ラボ上）
+## Linuxで自分で測る
 
-管理者が [docs/lab.md](docs/lab.md) に従い `install-v1.json`、`input_root`、`output_root`（`0700` 専用 UID）を用意した状態で実行します。出力名は毎回新規名（`^[a-z][a-z0-9-]{0,31}$`）にしてください。
+[リリースのソース](https://github.com/mt4110/veil-pace/releases) またはチェックアウトから、Rust 1.95.0 でラボと同じアーキテクチャの CLI と静的ワーカーをビルドします。以下は x86_64 の例です。arm64 ではターゲットを `aarch64-unknown-linux-musl` に変更します。クロスビルドでは対応するリンカー指定も変更します。
+
+```sh
+rustup toolchain install 1.95.0 --profile minimal --target x86_64-unknown-linux-musl
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+  rustup run 1.95.0 cargo build --release --locked --target x86_64-unknown-linux-musl -p veil-pace -p pace-worker
+```
+
+管理者が [隔離ラボの構築手順](docs/lab.md) に従ってバイナリ、入力、専用 UID と出力ルート、`install-v1.json` を配備します。以下は配備後、専用 UID で実行する例です。CLI を PATH に含めるか、配備先の絶対パスで呼び出します。出力名は毎回新しくしてください。
 
 ```sh
 veil-pace doctor --format json

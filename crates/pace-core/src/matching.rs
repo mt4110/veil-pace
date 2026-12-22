@@ -584,6 +584,20 @@ struct IndependentOutput {
     order_sha256: String,
 }
 
+/// Checks simulated alerts and receipts without treating a plan as replay evidence.
+pub(crate) fn check_planned_detections(
+    rows: &[TruthV1],
+    sensors: &SensorsV1,
+    alerts: &[AlertV1],
+    receipts: &[Delivery],
+) -> Result<(), MatchError> {
+    let expected = recompute_independently(rows, sensors)?;
+    if alerts != expected.alerts || receipts != expected.deliveries {
+        return Err(MatchError::new("planned_detection_mismatch"));
+    }
+    Ok(())
+}
+
 /// Independent reference evaluator from truth-projected observations ONLY.
 fn recompute_independently(
     truth: &[TruthV1],
