@@ -9,9 +9,10 @@ use pace_core::rules::has_applicable_fg_rule;
 use pace_core::schema::{Profile, scenario_fg_count, scenario_stages};
 use serde::Serialize;
 
-use veil_pace::input::{read_bounded_input, validate_input_bytes};
+use veil_pace::input::{InputError, read_bounded_input, validate_input_bytes};
 use veil_pace::storage::is_valid_run_name;
 
+mod dry_run;
 mod wall_clock;
 
 #[derive(Debug, Parser)]
@@ -141,10 +142,15 @@ enum Command {
         /// Admin-owned study case TOML, relative to the input root.
         #[arg(long)]
         case: PathBuf,
+        /// Show response deadlines after validating the recorded run and case.
+        #[arg(long)]
+        budget: bool,
         /// Output format.
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
+    /// Compare synthetic notification and response timing offline.
+    DryRun(dry_run::Args),
     /// Compare 1..=64 base vs candidate verified runs matched by seed.
     Compare {
         /// Base run directory name(s).
@@ -213,6 +219,8 @@ struct JsonDiag {
     stream: Option<&'static str>,
     index: Option<u32>,
     field: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -223,6 +231,48 @@ struct DiagDetails {
     stream: Option<&'static str>,
     index: Option<u32>,
     field: Option<&'static str>,
+    hint: Option<&'static str>,
+}
+
+const SCENARIO_HINT: &str = "Pass SCENARIO as a .toml path relative to your current directory.";
+const LAB_HINT: &str = "Pass --lab as a .toml path relative to your current directory.";
+const SENSORS_HINT: &str = "Pass --sensors as a .toml path relative to your current directory.";
+const STUDY_CASE_HINT: &str =
+    "Pass --case as a .toml path relative to the lab input root. See veil-pace study --help.";
+
+fn emit_input_error(format: OutputFormat, error: InputError, hint: &'static str) -> ExitCode {
+    emit_error(
+        format,
+        error.exit_code,
+        error.reason,
+        DiagDetails {
+            line: error.line,
+            column: error.column,
+            hint: Some(hint),
+            ..Default::default()
+        },
+    )
+}
+
+fn argument_hint() -> &'static str {
+    let command = std::env::args_os().nth(1);
+    match command.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("study") => {
+            "Use veil-pace study --out RUN --case CASE.toml. CASE.toml is relative to the lab input root. See veil-pace study --help."
+        }
+        Some("dry-run") => {
+            "Run veil-pace dry-run without arguments for the built-in example. See veil-pace dry-run --help."
+        }
+        Some("lint") => "Pass a scenario path. See veil-pace lint --help.",
+        Some("plan") => "Pass a scenario path and --profile. See veil-pace plan --help.",
+        Some("run") => "Pass a scenario, --profile and a new --out name. See veil-pace run --help.",
+        Some("verify") => "Pass the recorded run name with --out. See veil-pace verify --help.",
+        Some("stop") => "Pass the active run name with --out. See veil-pace stop --help.",
+        Some("compare") => {
+            "Pass matching run names with --base and --candidate. See veil-pace compare --help."
+        }
+        _ => "See veil-pace --help for commands and arguments.",
+    }
 }
 
 fn main() -> ExitCode {
@@ -237,6 +287,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             eprintln!("invalid_arguments");
+            eprintln!("{}", argument_hint());
             return ExitCode::from(2);
         }
     };
@@ -283,7 +334,13 @@ fn main() -> ExitCode {
         ),
         Command::Stop { out, format } => handle_stop(&out, format),
         Command::Verify { out, format } => handle_verify(&out, format),
-        Command::Study { out, case, format } => handle_study(&out, &case, format),
+        Command::Study {
+            out,
+            case,
+            budget,
+            format,
+        } => handle_study(&out, &case, budget, format),
+        Command::DryRun(args) => dry_run::handle(args),
         Command::Compare {
             base,
             candidate,
@@ -301,48 +358,15 @@ fn handle_lint(
 ) -> ExitCode {
     let s_bytes = match read_bounded_input(scenario) {
         Ok(b) => b,
-        Err(err) => {
-            return emit_error(
-                format,
-                err.exit_code,
-                err.reason,
-                DiagDetails {
-                    line: err.line,
-                    column: err.column,
-                    ..Default::default()
-                },
-            );
-        }
+        Err(err) => return emit_input_error(format, err, SCENARIO_HINT),
     };
     let l_bytes = match lab.map(read_bounded_input).transpose() {
         Ok(b) => b,
-        Err(err) => {
-            return emit_error(
-                format,
-                err.exit_code,
-                err.reason,
-                DiagDetails {
-                    line: err.line,
-                    column: err.column,
-                    ..Default::default()
-                },
-            );
-        }
+        Err(err) => return emit_input_error(format, err, LAB_HINT),
     };
     let se_bytes = match sensors.map(read_bounded_input).transpose() {
         Ok(b) => b,
-        Err(err) => {
-            return emit_error(
-                format,
-                err.exit_code,
-                err.reason,
-                DiagDetails {
-                    line: err.line,
-                    column: err.column,
-                    ..Default::default()
-                },
-            );
-        }
+        Err(err) => return emit_input_error(format, err, SENSORS_HINT),
     };
     let normalized = match validate_input_bytes(&s_bytes, l_bytes.as_deref(), se_bytes.as_deref()) {
         Ok(n) => n,
@@ -408,48 +432,15 @@ fn handle_plan(
 ) -> ExitCode {
     let s_bytes = match read_bounded_input(scenario) {
         Ok(b) => b,
-        Err(err) => {
-            return emit_error(
-                format,
-                err.exit_code,
-                err.reason,
-                DiagDetails {
-                    line: err.line,
-                    column: err.column,
-                    ..Default::default()
-                },
-            );
-        }
+        Err(err) => return emit_input_error(format, err, SCENARIO_HINT),
     };
     let l_bytes = match lab.map(read_bounded_input).transpose() {
         Ok(b) => b,
-        Err(err) => {
-            return emit_error(
-                format,
-                err.exit_code,
-                err.reason,
-                DiagDetails {
-                    line: err.line,
-                    column: err.column,
-                    ..Default::default()
-                },
-            );
-        }
+        Err(err) => return emit_input_error(format, err, LAB_HINT),
     };
     let se_bytes = match sensors.map(read_bounded_input).transpose() {
         Ok(b) => b,
-        Err(err) => {
-            return emit_error(
-                format,
-                err.exit_code,
-                err.reason,
-                DiagDetails {
-                    line: err.line,
-                    column: err.column,
-                    ..Default::default()
-                },
-            );
-        }
+        Err(err) => return emit_input_error(format, err, SENSORS_HINT),
     };
     let normalized = match validate_input_bytes(&s_bytes, l_bytes.as_deref(), se_bytes.as_deref()) {
         Ok(n) => n,
@@ -646,15 +637,33 @@ fn handle_run(
         let in_root = Path::new(&install.input_root);
         let s_bytes = match read_rooted_input(in_root, scenario) {
             Ok(b) => b,
-            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+            Err(e) => {
+                return emit_input_error(
+                    format,
+                    e,
+                    "Pass SCENARIO as a .toml path relative to the lab input root.",
+                );
+            }
         };
         let l_bytes = match lab.map(|p| read_rooted_input(in_root, p)).transpose() {
             Ok(b) => b,
-            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+            Err(e) => {
+                return emit_input_error(
+                    format,
+                    e,
+                    "Pass --lab as a .toml path relative to the lab input root.",
+                );
+            }
         };
         let se_bytes = match sensors.map(|p| read_rooted_input(in_root, p)).transpose() {
             Ok(b) => b,
-            Err(e) => return emit_error(format, e.exit_code, e.reason, DiagDetails::default()),
+            Err(e) => {
+                return emit_input_error(
+                    format,
+                    e,
+                    "Pass --sensors as a .toml path relative to the lab input root.",
+                );
+            }
         };
         let normalized =
             match validate_input_bytes(&s_bytes, l_bytes.as_deref(), se_bytes.as_deref()) {
@@ -980,39 +989,62 @@ fn handle_verify(out: &str, format: OutputFormat) -> ExitCode {
     }
 }
 
-fn handle_study(out: &str, case: &std::path::Path, format: OutputFormat) -> ExitCode {
+fn handle_study(out: &str, case: &std::path::Path, budget: bool, format: OutputFormat) -> ExitCode {
     if let Err(error) = veil_pace::study::validate_arguments(out, case) {
         return emit_error(
             format,
             error.exit_code,
             error.reason,
-            DiagDetails::default(),
+            DiagDetails {
+                hint: Some(if error.reason == "invalid_out_name" {
+                    "Pass an existing run name with --out, using 1–32 lowercase letters, digits or hyphens, starting with a letter."
+                } else {
+                    STUDY_CASE_HINT
+                }),
+                ..Default::default()
+            },
         );
     }
     #[cfg(not(target_os = "linux"))]
     {
-        emit_error(format, 3, "unsupported_os", DiagDetails::default())
+        let _ = budget;
+        emit_error(
+            format,
+            3,
+            "unsupported_os",
+            DiagDetails {
+                hint: Some(
+                    "Run study in the provisioned Linux lab. Use veil-pace dry-run to preview the comparison here.",
+                ),
+                ..Default::default()
+            },
+        )
     }
     #[cfg(target_os = "linux")]
     {
         use std::io::Write as _;
-        let rendered =
-            match veil_pace::study::render(out, case, matches!(format, OutputFormat::Json)) {
-                Ok(rendered) => rendered,
-                Err(error) => {
-                    return emit_error(
-                        format,
-                        error.exit_code,
-                        error.reason,
-                        DiagDetails {
-                            stream: error.stream,
-                            index: error.index,
-                            field: error.field,
-                            ..DiagDetails::default()
-                        },
-                    );
-                }
-            };
+        let rendered = match veil_pace::study::render_with_budget(
+            out,
+            case,
+            matches!(format, OutputFormat::Json),
+            budget,
+        ) {
+            Ok(rendered) => rendered,
+            Err(error) => {
+                return emit_error(
+                    format,
+                    error.exit_code,
+                    error.reason,
+                    DiagDetails {
+                        stream: error.stream,
+                        index: error.index,
+                        field: error.field,
+                        hint: (error.exit_code == 2).then_some(STUDY_CASE_HINT),
+                        ..DiagDetails::default()
+                    },
+                );
+            }
+        };
         let mut output = std::io::stdout().lock();
         if output
             .write_all(rendered.as_bytes())
@@ -1118,6 +1150,9 @@ fn emit_error(
             } else {
                 eprintln!("{reason}");
             }
+            if let Some(hint) = details.hint {
+                eprintln!("{hint}");
+            }
         }
         OutputFormat::Json => {
             let diag = JsonDiag {
@@ -1130,6 +1165,7 @@ fn emit_error(
                 stream: details.stream,
                 index: details.index,
                 field: details.field,
+                hint: details.hint,
             };
             if let Ok(s) = serde_json::to_string(&diag) {
                 eprintln!("{s}");

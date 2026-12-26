@@ -1,0 +1,668 @@
+{
+  "command": "dry-run",
+  "data": {
+    "budget_version": 1,
+    "rows": [
+      {
+        "absent_plans": 0,
+        "budget_state": "reachable",
+        "delivery_ms": 500,
+        "detail": {
+          "arrival_ms": 1792,
+          "decision_ms": 1292,
+          "effect_slack_ms": 13,
+          "effective_ms": 1892,
+          "evidence": [
+            9
+          ],
+          "notification_slack_ms": 113,
+          "origin": "signal",
+          "requested_ms": 1905
+        },
+        "effect": {
+          "early": 1,
+          "late": 0,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "first_failed_trial": null,
+        "goal": {
+          "achieved": true,
+          "early_share": 1.0,
+          "pct": 95,
+          "required": 1
+        },
+        "max_configurable_response_ms": 112,
+        "max_response_ms": 112,
+        "missing_trigger": {
+          "no_match": 0,
+          "pending": 0,
+          "source_absent": 0
+        },
+        "notification": {
+          "early": 1,
+          "late": 0,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "operation": "created",
+        "plans": 1,
+        "preceding_gap_spans_night_plans": 0,
+        "response_ms": 100,
+        "rule": "touch",
+        "samples_per_plan": 1,
+        "trials": 1,
+        "trigger_origins": {
+          "background": 0,
+          "mixed": 0,
+          "signal": 1
+        },
+        "window_ms": null
+      },
+      {
+        "absent_plans": 0,
+        "budget_state": "reachable",
+        "delivery_ms": 500,
+        "detail": {
+          "arrival_ms": 1792,
+          "decision_ms": 1292,
+          "effect_slack_ms": 213,
+          "effective_ms": 1892,
+          "evidence": [
+            9
+          ],
+          "notification_slack_ms": 313,
+          "origin": "signal",
+          "requested_ms": 2105
+        },
+        "effect": {
+          "early": 1,
+          "late": 0,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "first_failed_trial": null,
+        "goal": {
+          "achieved": true,
+          "early_share": 1.0,
+          "pct": 95,
+          "required": 1
+        },
+        "max_configurable_response_ms": 312,
+        "max_response_ms": 312,
+        "missing_trigger": {
+          "no_match": 0,
+          "pending": 0,
+          "source_absent": 0
+        },
+        "notification": {
+          "early": 1,
+          "late": 0,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "operation": "job_start",
+        "plans": 1,
+        "preceding_gap_spans_night_plans": 0,
+        "response_ms": 100,
+        "rule": "touch",
+        "samples_per_plan": 1,
+        "trials": 1,
+        "trigger_origins": {
+          "background": 0,
+          "mixed": 0,
+          "signal": 1
+        },
+        "window_ms": null
+      },
+      {
+        "absent_plans": 0,
+        "budget_state": "unreachable",
+        "delivery_ms": 500,
+        "detail": {
+          "arrival_ms": 2209,
+          "decision_ms": 1709,
+          "effect_slack_ms": -404,
+          "effective_ms": 2309,
+          "evidence": [
+            10,
+            11,
+            12
+          ],
+          "notification_slack_ms": -304,
+          "origin": "signal",
+          "requested_ms": 1905
+        },
+        "effect": {
+          "early": 0,
+          "late": 1,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "first_failed_trial": {
+          "outcome": "late",
+          "sample_index": 0,
+          "seed": 7
+        },
+        "goal": {
+          "achieved": false,
+          "early_share": 0.0,
+          "pct": 95,
+          "required": 1
+        },
+        "max_configurable_response_ms": null,
+        "max_response_ms": null,
+        "missing_trigger": {
+          "no_match": 0,
+          "pending": 0,
+          "source_absent": 0
+        },
+        "notification": {
+          "early": 0,
+          "late": 1,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "operation": "created",
+        "plans": 1,
+        "preceding_gap_spans_night_plans": 0,
+        "response_ms": 100,
+        "rule": "count3",
+        "samples_per_plan": 1,
+        "trials": 1,
+        "trigger_origins": {
+          "background": 0,
+          "mixed": 0,
+          "signal": 1
+        },
+        "window_ms": 1000
+      },
+      {
+        "absent_plans": 0,
+        "budget_state": "unreachable",
+        "delivery_ms": 500,
+        "detail": {
+          "arrival_ms": 2209,
+          "decision_ms": 1709,
+          "effect_slack_ms": -204,
+          "effective_ms": 2309,
+          "evidence": [
+            10,
+            11,
+            12
+          ],
+          "notification_slack_ms": -104,
+          "origin": "signal",
+          "requested_ms": 2105
+        },
+        "effect": {
+          "early": 0,
+          "late": 1,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "first_failed_trial": {
+          "outcome": "late",
+          "sample_index": 0,
+          "seed": 7
+        },
+        "goal": {
+          "achieved": false,
+          "early_share": 0.0,
+          "pct": 95,
+          "required": 1
+        },
+        "max_configurable_response_ms": null,
+        "max_response_ms": null,
+        "missing_trigger": {
+          "no_match": 0,
+          "pending": 0,
+          "source_absent": 0
+        },
+        "notification": {
+          "early": 0,
+          "late": 1,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "operation": "job_start",
+        "plans": 1,
+        "preceding_gap_spans_night_plans": 0,
+        "response_ms": 100,
+        "rule": "count3",
+        "samples_per_plan": 1,
+        "trials": 1,
+        "trigger_origins": {
+          "background": 0,
+          "mixed": 0,
+          "signal": 1
+        },
+        "window_ms": 1000
+      },
+      {
+        "absent_plans": 0,
+        "budget_state": "unreachable",
+        "delivery_ms": 500,
+        "detail": {
+          "arrival_ms": 1992,
+          "decision_ms": 1492,
+          "effect_slack_ms": -187,
+          "effective_ms": 2092,
+          "evidence": [
+            10,
+            11
+          ],
+          "notification_slack_ms": -87,
+          "origin": "signal",
+          "requested_ms": 1905
+        },
+        "effect": {
+          "early": 0,
+          "late": 1,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "first_failed_trial": {
+          "outcome": "late",
+          "sample_index": 0,
+          "seed": 7
+        },
+        "goal": {
+          "achieved": false,
+          "early_share": 0.0,
+          "pct": 95,
+          "required": 1
+        },
+        "max_configurable_response_ms": null,
+        "max_response_ms": null,
+        "missing_trigger": {
+          "no_match": 0,
+          "pending": 0,
+          "source_absent": 0
+        },
+        "notification": {
+          "early": 0,
+          "late": 1,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "operation": "created",
+        "plans": 1,
+        "preceding_gap_spans_night_plans": 0,
+        "response_ms": 100,
+        "rule": "gap2",
+        "samples_per_plan": 1,
+        "trials": 1,
+        "trigger_origins": {
+          "background": 0,
+          "mixed": 0,
+          "signal": 1
+        },
+        "window_ms": 1000
+      },
+      {
+        "absent_plans": 0,
+        "budget_state": "reachable",
+        "delivery_ms": 500,
+        "detail": {
+          "arrival_ms": 1992,
+          "decision_ms": 1492,
+          "effect_slack_ms": 13,
+          "effective_ms": 2092,
+          "evidence": [
+            10,
+            11
+          ],
+          "notification_slack_ms": 113,
+          "origin": "signal",
+          "requested_ms": 2105
+        },
+        "effect": {
+          "early": 1,
+          "late": 0,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "first_failed_trial": null,
+        "goal": {
+          "achieved": true,
+          "early_share": 1.0,
+          "pct": 95,
+          "required": 1
+        },
+        "max_configurable_response_ms": 112,
+        "max_response_ms": 112,
+        "missing_trigger": {
+          "no_match": 0,
+          "pending": 0,
+          "source_absent": 0
+        },
+        "notification": {
+          "early": 1,
+          "late": 0,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "operation": "job_start",
+        "plans": 1,
+        "preceding_gap_spans_night_plans": 0,
+        "response_ms": 100,
+        "rule": "gap2",
+        "samples_per_plan": 1,
+        "trials": 1,
+        "trigger_origins": {
+          "background": 0,
+          "mixed": 0,
+          "signal": 1
+        },
+        "window_ms": 1000
+      },
+      {
+        "absent_plans": 0,
+        "budget_state": "unreachable",
+        "delivery_ms": 500,
+        "detail": {
+          "arrival_ms": 2992,
+          "decision_ms": 2492,
+          "effect_slack_ms": -1187,
+          "effective_ms": 3092,
+          "evidence": [
+            10
+          ],
+          "notification_slack_ms": -1087,
+          "origin": "signal",
+          "requested_ms": 1905
+        },
+        "effect": {
+          "early": 0,
+          "late": 1,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "first_failed_trial": {
+          "outcome": "late",
+          "sample_index": 0,
+          "seed": 7
+        },
+        "goal": {
+          "achieved": false,
+          "early_share": 0.0,
+          "pct": 95,
+          "required": 1
+        },
+        "max_configurable_response_ms": null,
+        "max_response_ms": null,
+        "missing_trigger": {
+          "no_match": 0,
+          "pending": 0,
+          "source_absent": 0
+        },
+        "notification": {
+          "early": 0,
+          "late": 1,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "operation": "created",
+        "plans": 1,
+        "preceding_gap_spans_night_plans": 0,
+        "response_ms": 100,
+        "rule": "fixed",
+        "samples_per_plan": 1,
+        "trials": 1,
+        "trigger_origins": {
+          "background": 0,
+          "mixed": 0,
+          "signal": 1
+        },
+        "window_ms": 1000
+      },
+      {
+        "absent_plans": 0,
+        "budget_state": "unreachable",
+        "delivery_ms": 500,
+        "detail": {
+          "arrival_ms": 2992,
+          "decision_ms": 2492,
+          "effect_slack_ms": -987,
+          "effective_ms": 3092,
+          "evidence": [
+            10
+          ],
+          "notification_slack_ms": -887,
+          "origin": "signal",
+          "requested_ms": 2105
+        },
+        "effect": {
+          "early": 0,
+          "late": 1,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "first_failed_trial": {
+          "outcome": "late",
+          "sample_index": 0,
+          "seed": 7
+        },
+        "goal": {
+          "achieved": false,
+          "early_share": 0.0,
+          "pct": 95,
+          "required": 1
+        },
+        "max_configurable_response_ms": null,
+        "max_response_ms": null,
+        "missing_trigger": {
+          "no_match": 0,
+          "pending": 0,
+          "source_absent": 0
+        },
+        "notification": {
+          "early": 0,
+          "late": 1,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "operation": "job_start",
+        "plans": 1,
+        "preceding_gap_spans_night_plans": 0,
+        "response_ms": 100,
+        "rule": "fixed",
+        "samples_per_plan": 1,
+        "trials": 1,
+        "trigger_origins": {
+          "background": 0,
+          "mixed": 0,
+          "signal": 1
+        },
+        "window_ms": 1000
+      },
+      {
+        "absent_plans": 0,
+        "budget_state": "unreachable",
+        "delivery_ms": 500,
+        "detail": {
+          "arrival_ms": 3209,
+          "decision_ms": 2709,
+          "effect_slack_ms": -1404,
+          "effective_ms": 3309,
+          "evidence": [
+            12
+          ],
+          "notification_slack_ms": -1304,
+          "origin": "signal",
+          "requested_ms": 1905
+        },
+        "effect": {
+          "early": 0,
+          "late": 1,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "first_failed_trial": {
+          "outcome": "late",
+          "sample_index": 0,
+          "seed": 7
+        },
+        "goal": {
+          "achieved": false,
+          "early_share": 0.0,
+          "pct": 95,
+          "required": 1
+        },
+        "max_configurable_response_ms": null,
+        "max_response_ms": null,
+        "missing_trigger": {
+          "no_match": 0,
+          "pending": 0,
+          "source_absent": 0
+        },
+        "notification": {
+          "early": 0,
+          "late": 1,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "operation": "created",
+        "plans": 1,
+        "preceding_gap_spans_night_plans": 0,
+        "response_ms": 100,
+        "rule": "quiet",
+        "samples_per_plan": 1,
+        "trials": 1,
+        "trigger_origins": {
+          "background": 0,
+          "mixed": 0,
+          "signal": 1
+        },
+        "window_ms": 1000
+      },
+      {
+        "absent_plans": 0,
+        "budget_state": "unreachable",
+        "delivery_ms": 500,
+        "detail": {
+          "arrival_ms": 3209,
+          "decision_ms": 2709,
+          "effect_slack_ms": -1204,
+          "effective_ms": 3309,
+          "evidence": [
+            12
+          ],
+          "notification_slack_ms": -1104,
+          "origin": "signal",
+          "requested_ms": 2105
+        },
+        "effect": {
+          "early": 0,
+          "late": 1,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "first_failed_trial": {
+          "outcome": "late",
+          "sample_index": 0,
+          "seed": 7
+        },
+        "goal": {
+          "achieved": false,
+          "early_share": 0.0,
+          "pct": 95,
+          "required": 1
+        },
+        "max_configurable_response_ms": null,
+        "max_response_ms": null,
+        "missing_trigger": {
+          "no_match": 0,
+          "pending": 0,
+          "source_absent": 0
+        },
+        "notification": {
+          "early": 0,
+          "late": 1,
+          "no_trigger": 0,
+          "tie": 0,
+          "unconfirmed": 0,
+          "undelivered": 0
+        },
+        "operation": "job_start",
+        "plans": 1,
+        "preceding_gap_spans_night_plans": 0,
+        "response_ms": 100,
+        "rule": "quiet",
+        "samples_per_plan": 1,
+        "trials": 1,
+        "trigger_origins": {
+          "background": 0,
+          "mixed": 0,
+          "signal": 1
+        },
+        "window_ms": 1000
+      }
+    ],
+    "semantics": "synthetic_plan_budget",
+    "source": {
+      "analyzer_version": "0.3.1",
+      "assumptions": [
+        "first notification per source, each deadline evaluated independently",
+        "authorization check at operation start, request wins ties",
+        "distinct events at the same timestamp count separately",
+        "office background has no normal auth failures",
+        "each latency sample is applied to each plan, with no later retries"
+      ],
+      "case_sha256": null,
+      "delay_model": "fixed_assumptions",
+      "horizon_ms": 86400000,
+      "input_sha256": "a9d7d8816f9f6edea93bbe5bf0a64b5b13fd4337d1a5a6595e11905829606b02",
+      "manifest_sha256": null,
+      "parameters_sha256": "f991fba424c2519f94121690bfc63b110e4517c6c3e4c59cf4979994bee05c10",
+      "plan_sha256": [
+        "e8d6a55f121bb5c35762ce07694ecf2cbd702b888f51b60540f37c590098e187"
+      ],
+      "profile": "ai_burst",
+      "runs": 1,
+      "seed": 7,
+      "unit": "virtual_ms"
+    }
+  },
+  "ok": true,
+  "v": 1
+}
