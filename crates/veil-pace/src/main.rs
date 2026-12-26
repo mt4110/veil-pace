@@ -13,6 +13,7 @@ use veil_pace::input::{InputError, read_bounded_input, validate_input_bytes};
 use veil_pace::storage::is_valid_run_name;
 
 mod dry_run;
+mod wall_clock;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -162,6 +163,8 @@ enum Command {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
+    /// Execute a real wall-clock low-and-slow stealth beacon study against a live loopback proxy.
+    WallClock(wall_clock::Args),
 }
 
 #[derive(Debug, Serialize)]
@@ -343,6 +346,7 @@ fn main() -> ExitCode {
             candidate,
             format,
         } => handle_compare(&base, &candidate, format),
+        Command::WallClock(args) => wall_clock::execute(args),
     }
 }
 
