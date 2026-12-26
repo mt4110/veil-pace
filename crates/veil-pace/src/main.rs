@@ -12,6 +12,8 @@ use serde::Serialize;
 use veil_pace::input::{read_bounded_input, validate_input_bytes};
 use veil_pace::storage::is_valid_run_name;
 
+mod wall_clock;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "veil-pace",
@@ -155,6 +157,8 @@ enum Command {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
+    /// Execute a real wall-clock low-and-slow stealth beacon study against a live loopback proxy.
+    WallClock(wall_clock::Args),
 }
 
 #[derive(Debug, Serialize)]
@@ -285,6 +289,7 @@ fn main() -> ExitCode {
             candidate,
             format,
         } => handle_compare(&base, &candidate, format),
+        Command::WallClock(args) => wall_clock::execute(args),
     }
 }
 
